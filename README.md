@@ -1,12 +1,27 @@
 # Entropy Engine
 
-A water-sort puzzle solver and visualizer written in C++20 with raylib. A
+<p align="left">
+  <img alt="Language" src="https://img.shields.io/badge/C%2B%2B-20-00599c">
+  <img alt="Build" src="https://img.shields.io/badge/CMake-CTest-064f8c">
+  <img alt="Graphics" src="https://img.shields.io/badge/UI-raylib%20%2F%20OpenGL%203.3-d29922">
+  <img alt="Algorithm" src="https://img.shields.io/badge/search-Canonicalized%20A*-2ea44f">
+</p>
+
+A water-sort puzzle solver and visualizer written in **C++20** with **raylib**. A
 randomly generated level of N bottles (each capped at 4 units, each unit one
 of N colors) is shuffled by reverse-pouring. The player pours top-of-stack
 color from one flask onto another if the colors match (or the destination is
-empty). Hitting SPACE runs A* over the board state and advances one move per
+empty). Hitting `SPACE` runs A* over the board state and advances one move per
 key press; a side panel shows nodes explored, compute time, and the length of
 the full solve path the search returned.
+
+```mermaid
+flowchart LR
+    S["GameState<br/>(N flasks × 4 units)"] --> C["Canonicalize<br/>Sort flask keys"]
+    C --> H["std::hash&lt;GameState&gt;<br/>+ operator=="]
+    H --> V["Visited Set<br/>(~100× fewer states)"]
+    V --> A["A* Priority Queue<br/>f = g + 2 × color transitions"]
+```
 
 The puzzle itself is a nice small state-space-search problem. The interesting
 part is the state-dedup trick (flasks are unordered in the puzzle, so two
