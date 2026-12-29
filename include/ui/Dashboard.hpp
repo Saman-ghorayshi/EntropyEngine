@@ -1,45 +1,178 @@
 #pragma once
-#include <raylib.h>
-#include "../ai/Solver.hpp"
-#include <string>
 
-using namespace std;
+#include "ai/Solver.hpp"
+#include <cstdint>
+#include <cstdio>
+#include <raylib.h>
+
+struct DashboardData {
+    int num_colors = 6;
+    int empty_flasks = 2;
+    std::uint32_t seed = 1;
+    int moves_taken = 0;
+    int remaining_ai_moves = 0;
+    bool has_cached_path = false;
+    bool auto_play = false;
+    bool show_labels = false;
+    bool won = false;
+    bool has_metrics = false;
+    SolverMode mode = SolverMode::Optimal;
+    AIMetrics metrics;
+};
 
 class Dashboard {
 public:
-    static void draw(int screen_w, int screen_h, const AIMetrics& metrics) {
-        int panel_w = 300;
-        int panel_x = screen_w - panel_w;
+    static constexpr int kPanelWidth = 320;
 
-        // darw dark bg panel
-        DrawRectangle(panel_x, 0, panel_w, screen_h, GetColor(0x222222FF));
-        DrawLine(panel_x, 0, panel_x, screen_h, DARKGRAY); // border line
+    static void draw(int screen_w, int screen_h, const Font& font, const DashboardData& data) {
+        const float px = static_cast<float>(screen_w - kPanelWidth);
+        const float pw = static_cast<float>(kPanelWidth);
+        const float pad = 24.0f;
+        const float x = px + pad;
+        const float inner_w = pw - pad * 2.0f;
 
-        int pad = 20;
-        DrawText("AI TELEMETRY", panel_x + pad, 20, 20, RAYWHITE);
-        DrawLine(panel_x + pad, 45, panel_x + panel_w - pad, 45, GRAY);
+        // Subtle dark slate side rail.
+        DrawRectangleRec({px, 0, pw, static_cast<float>(screen_h)}, {21, 26, 35, 255});
+        DrawLineEx({px, 0}, {px, static_cast<float>(screen_h)}, 1.0f, {42, 51, 66, 255});
 
-        DrawText("Search Algorithm: A* Heuristic", panel_x + pad, 60, 10, LIGHTGRAY);
+        float y = 26.0f;
+        DrawTextEx(font, "Entropy Engine", {x, y}, 24.0f, 0.5f, {236, 241, 248, 255});
+        y += 30.0f;
+        DrawTextEx(font, "Water-sort A* solver", {x, y}, 14.0f, 0.4f, {132, 146, 166, 255});
+        y += 32.0f;
 
-        string status = metrics.success ? "Status: SOLVED" : "Status: IDLE / PLAYING";
-        Color status_color = metrics.success ? GREEN : ORANGE;
-        DrawText(status.c_str(), panel_x + pad, 100, 10, status_color);
+        // Mode pill.
+        const bool is_opt = (data.mode == SolverMode::Optimal);
+        const char* mode_label = is_opt ? "OPTIMAL A*" : "WEIGHTED 2x";
+        Color mode_bg = is_opt ? Color{34, 68, 108, 255} : Color{92, 62, 30, 255};
+        Color mode_fg = is_opt ? Color{130, 194, 255, 255} : Color{250, 196, 118, 255};
+        draw_pill(font, {x, y, inner_w, 30.0f}, mode_label, mode_bg, mode_fg);
+        y += 42.0f;
 
-        string nodes = "State Nodes Explored: " + to_string(metrics.nodes_explored);
-        DrawText(nodes.c_str(), panel_x + pad, 130, 10, LIGHTGRAY);
+        // Status pill.
+        const char* status_text = "PLAYING";
+        Color status_bg{40, 48, 62, 255};
+        Color status_fg{206, 215, 228, 255};
+        if (data.won) {
+            status_text = "BOARD SOLVED";
+            status_bg = {28, 74, 54, 255};
+            status_fg = {104, 224, 164, 255};
+        } else if (data.has_metrics && data.metrics.status == SolveStatus::Unsolvable) {
+            status_text = "UNSOLVABLE";
+            status_bg = {88, 36, 40, 255};
+            status_fg = {246, 128, 128, 255};
+        } else if (data.has_metrics && data.metrics.status == SolveStatus::LimitReached) {
+            status_text = "NODE LIMIT HIT";
+            status_bg = {88, 64, 28, 255};
+            status_fg = {248, 198, 112, 255};
+        } else if (data.auto_play) {
+            status_text = "AUTO-PLAYING";
+            status_bg = {28, 74, 54, 255};
+            status_fg = {104, 224, 164, 255};
+        } else if (data.has_cached_path) {
+            status_text = "PATH CACHED";
+            status_bg = {32, 62, 82, 255};
+            status_fg = {126, 206, 240, 255};
+        }
+        draw_pill(font, {x, y, inner_w, 28.0f}, status_text, status_bg, status_fg);
+        y += 44.0f;
 
-        // format the float so it doesnt run off the screen
-        string time_str = "Compute Time: " + to_string(metrics.compute_time_ms).substr(0, 6) + " ms";
-        DrawText(time_str.c_str(), panel_x + pad, 160, 10, LIGHTGRAY);
+        DrawLineEx({x, y}, {x + inner_w, y}, 1.0f, {42, 51, 66, 255});
+        y += 18.0f;
 
-        // showing the path length when the engine only plays one move
-        // per SPACE press is misleading, so label it as the full solve
-        string depth = "Full Solve Length: " + to_string(metrics.path.size()) + " moves";
-        DrawText(depth.c_str(), panel_x + pad, 190, 10, LIGHTGRAY);
+        // Board & run stats.
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%d colors  /  %d empty", data.num_colors, data.empty_flasks);
+        draw_row(font, x, y, inner_w, "Board", buf);
+        y += 26.0f;
 
-        string hint = metrics.success
-            ? "SPACE: advance one AI move"
-            : "click flasks to pour, SPACE to solve";
-        DrawText(hint.c_str(), panel_x + pad, 220, 10, GRAY);
+        std::snprintf(buf, sizeof(buf), "#%u", data.seed);
+        draw_row(font, x, y, inner_w, "Seed", buf);
+        y += 26.0f;
+
+        std::snprintf(buf, sizeof(buf), "%d", data.moves_taken);
+        draw_row(font, x, y, inner_w, "Moves taken", buf);
+        y += 32.0f;
+
+        DrawLineEx({x, y}, {x + inner_w, y}, 1.0f, {42, 51, 66, 255});
+        y += 18.0f;
+
+        DrawTextEx(font, "LAST SEARCH", {x, y}, 12.0f, 0.9f, {118, 132, 152, 255});
+        y += 24.0f;
+
+        if (data.has_metrics) {
+            std::snprintf(buf, sizeof(buf), "%d", data.metrics.nodes_explored);
+            draw_row(font, x, y, inner_w, "Nodes explored", buf);
+            y += 25.0f;
+
+            std::snprintf(buf, sizeof(buf), "%d", data.metrics.nodes_generated);
+            draw_row(font, x, y, inner_w, "Nodes generated", buf);
+            y += 25.0f;
+
+            std::snprintf(buf, sizeof(buf), "%.2f ms", data.metrics.compute_time_ms);
+            draw_row(font, x, y, inner_w, "Solve time", buf);
+            y += 25.0f;
+
+            if (data.metrics.status == SolveStatus::Solved) {
+                std::snprintf(buf, sizeof(buf), "%zu moves", data.metrics.path.size());
+                draw_row(font, x, y, inner_w, "Full path", buf);
+            } else {
+                draw_row(font, x, y, inner_w, "Full path", "--");
+            }
+            y += 25.0f;
+
+            if (data.has_cached_path) {
+                std::snprintf(buf, sizeof(buf), "%d left", data.remaining_ai_moves);
+                draw_row(font, x, y, inner_w, "Queue", buf);
+            } else {
+                draw_row(font, x, y, inner_w, "Queue", "--");
+            }
+            y += 25.0f;
+        } else {
+            DrawTextEx(font, "Press SPACE or H to solve", {x, y}, 14.0f, 0.3f, {122, 136, 156, 255});
+            y += 125.0f;
+        }
+
+        // Bottom keybind guide pinned cleanly to bottom of rail.
+        float ky = static_cast<float>(screen_h) - 210.0f;
+        DrawLineEx({x, ky}, {x + inner_w, ky}, 1.0f, {42, 51, 66, 255});
+        ky += 16.0f;
+        DrawTextEx(font, "CONTROLS", {x, ky}, 12.0f, 0.9f, {118, 132, 152, 255});
+        ky += 22.0f;
+
+        draw_key_pair(font, x, ky, inner_w, "Click", "Pour", "SPACE", "AI step"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "A", "Auto-play", "H", "Hint"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "Z", "Undo", "R", "Restart"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "N", "New seed", "M", "Mode"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "+/-", "Colors", "C", data.show_labels ? "Labels on" : "Labels");
+    }
+
+private:
+    static void draw_pill(const Font& font, Rectangle r, const char* text, Color bg, Color fg) {
+        DrawRectangleRounded(r, 0.35f, 8, bg);
+        Vector2 ts = MeasureTextEx(font, text, 14.0f, 0.7f);
+        DrawTextEx(font, text, {r.x + (r.width - ts.x) * 0.5f, r.y + (r.height - ts.y) * 0.5f},
+                   14.0f, 0.7f, fg);
+    }
+
+    static void draw_row(const Font& font, float x, float y, float w, const char* label, const char* value) {
+        DrawTextEx(font, label, {x, y}, 15.0f, 0.3f, {146, 158, 178, 255});
+        Vector2 vs = MeasureTextEx(font, value, 15.0f, 0.3f);
+        DrawTextEx(font, value, {x + w - vs.x, y}, 15.0f, 0.3f, {230, 236, 244, 255});
+    }
+
+    static void draw_key_pair(const Font& font,
+                              float x,
+                              float y,
+                              float w,
+                              const char* k1,
+                              const char* v1,
+                              const char* k2,
+                              const char* v2) {
+        float half = w * 0.5f;
+        DrawTextEx(font, k1, {x, y}, 13.0f, 0.3f, {144, 198, 255, 255});
+        DrawTextEx(font, v1, {x + 50.0f, y}, 13.0f, 0.3f, {164, 176, 194, 255});
+        DrawTextEx(font, k2, {x + half + 6.0f, y}, 13.0f, 0.3f, {144, 198, 255, 255});
+        DrawTextEx(font, v2, {x + half + 58.0f, y}, 13.0f, 0.3f, {164, 176, 194, 255});
     }
 };

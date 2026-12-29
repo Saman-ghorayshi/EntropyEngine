@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENTROPY_BUILD_APP "build the raylib GUI app (needs GL)" ON)
+option(ENTROPY_BUILD_BENCH "build the headless solver benchmark CLI" ON)
 option(ENTROPY_BUILD_TESTS "build the engine self-check tests" ON)
 
 set(SOURCES src/main.cpp)
@@ -16,7 +17,7 @@ if(ENTROPY_BUILD_APP)
     FetchContent_Declare(
         raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
-        GIT_TAG master
+        GIT_TAG 5.5
     )
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(raylib)
@@ -28,6 +29,16 @@ if(ENTROPY_BUILD_APP)
         target_compile_options(${PROJECT_NAME} PRIVATE /W4 /WX)
     else()
         target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Werror -pedantic)
+    endif()
+endif()
+
+if(ENTROPY_BUILD_BENCH)
+    add_executable(entropy_bench src/bench_main.cpp)
+    target_include_directories(entropy_bench PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    if(MSVC)
+        target_compile_options(entropy_bench PRIVATE /W4 /WX)
+    else()
+        target_compile_options(entropy_bench PRIVATE -Wall -Wextra -Werror -pedantic)
     endif()
 endif()
 

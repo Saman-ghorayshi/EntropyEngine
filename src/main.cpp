@@ -1,91 +1,426 @@
-#include <iostream>
-#include <raylib.h>
+#include "ai/Solver.hpp"
 #include "core/GameState.hpp"
 #include "core/LevelGen.hpp"
 #include "core/PhysicsEngine.hpp"
+#include "ui/Dashboard.hpp"
 #include "ui/Renderer.hpp"
-#include "ui/Dashboard.hpp" 
-#include "ai/Solver.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <vector>
 
-using namespace std;
+namespace {
 
-int main() {
-    cout << "[SYSTEM] Booting Enterprise Engine..." << endl;
-    // declare board
-    GameState current_board = LevelGen::make_level(5, 2, 60);
+constexpr int kWindowWidth = 1280;
+constexpr int kWindowHeight = 720;
+constexpr int kMinColors = 3;
+constexpr int kMaxColors = 10;
+constexpr int kDefaultColors = 6;
+constexpr int kDefaultEmpties = 2;
 
-    int screen_w = 1200; 
-    int screen_h = 500;
-    InitWindow(screen_w, screen_h, "Entropy Engine - Telemetry Mode");
-    SetTargetFPS(60);
+Font load_ui_font() {
+    static constexpr const char* kCandidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf"
+    };
+    for (const char* path : kCandidates) {
+        if (FileExists(path)) {
+            Font f = LoadFontEx(path, 36, nullptr, 0);
+            if (f.texture.id != 0) {
+                SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
+                return f;
+            }
+        }
+    }
+    Font fallback = GetFontDefault();
+    SetTextureFilter(fallback.texture, TEXTURE_FILTER_POINT);
+    return fallback;
+}
+
+std::uint32_t random_seed() {
+    std::random_device rd;
+    return (rd() % 90000u) + 1000u;
+}
+
+struct AppState {
+    int num_colors = kDefaultColors;
+    int empty_flasks = kDefaultEmpties;
+    std::uint32_t seed = 42u;
+    GameState start_board;
+    GameState board;
+    std::vector<GameState> history;
 
     int selected_flask = -1;
-    
-    // keep data to draw
-    AIMetrics latest_ai_data; 
+    int hovered_flask = -1;
+    std::vector<float> lift_anim;
+    PourAnimation pour;
+
+    SolverMode mode = SolverMode::Optimal;
+    bool has_metrics = false;
+    AIMetrics latest_metrics;
+    std::vector<Move> cached_path;
+    std::size_t cached_idx = 0;
+
+    bool show_hint = false;
+    bool auto_play = false;
+    bool show_labels = false;
+    float auto_cooldown = 0.0f;
+
+    void clear_plan() {
+        has_metrics = false;
+        latest_metrics = AIMetrics{};
+        cached_path.clear();
+        cached_idx = 0;
+        show_hint = false;
+        auto_play = false;
+    }
+
+    void finish_active_pour() {
+        if (!pour.active) return;
+        board = pour.post_state;
+        pour = PourAnimation{};
+    }
+
+    void load_level(std::uint32_t new_seed, int colors) {
+        pour = PourAnimation{};
+        seed = new_seed;
+        num_colors = std::clamp(colors, kMinColors, kMaxColors);
+        start_board = LevelGen::make_level(num_colors, empty_flasks, num_colors * 20, seed);
+        board = start_board;
+        history.clear();
+        selected_flask = -1;
+        lift_anim.assign(board.board.size(), 0.0f);
+        clear_plan();
+    }
+
+    void restart() {
+        pour = PourAnimation{};
+        board = start_board;
+        history.clear();
+        selected_flask = -1;
+        clear_plan();
+    }
+
+    void undo() {
+        finish_active_pour();
+        if (history.empty()) return;
+        board = std::move(history.back());
+        history.pop_back();
+        selected_flask = -1;
+        clear_plan();
+    }
+
+    bool start_pour(int from, int to, bool from_ai) {
+        if (!PhysicsEngine::can_pour(board, from, to)) return false;
+
+        GameState next = board;
+        const Flask& src = board.board[static_cast<std::size_t>(from)];
+        const Flask& dst = board.board[static_cast<std::size_t>(to)];
+        int color = src.colors.back();
+        int free_space = dst.max_cap - static_cast<int>(dst.colors.size());
+        int moved = std::min(src.top_run_length(), free_space);
+
+        PhysicsEngine::apply_pour(next, from, to);
+        history.push_back(board);
+
+        pour.active = true;
+        pour.from = from;
+        pour.to = to;
+        pour.color = color;
+        pour.count = moved;
+        pour.elapsed = 0.0f;
+        pour.duration = 0.36f;
+        pour.pre_state = board;
+        pour.post_state = std::move(next);
+        selected_flask = -1;
+
+        if (!from_ai) {
+            clear_plan();
+        }
+        return true;
+    }
+
+    bool ensure_solution() {
+        if (PhysicsEngine::is_won(board)) return false;
+        if (cached_idx < cached_path.size()) return true;
+
+        SolverOptions opts;
+        opts.mode = mode;
+        opts.weight = 2.0;
+        opts.max_nodes = 250000;
+        opts.max_time_ms = 2000.0;
+        opts.canonicalize = true;
+        opts.prune_symmetry = true;
+
+        latest_metrics = Solver::solve_astar(board, opts);
+        has_metrics = true;
+        cached_path = latest_metrics.path;
+        cached_idx = 0;
+        return latest_metrics.status == SolveStatus::Solved && !cached_path.empty();
+    }
+
+    void step_ai_move() {
+        finish_active_pour();
+        if (PhysicsEngine::is_won(board)) {
+            auto_play = false;
+            return;
+        }
+        if (!ensure_solution()) {
+            auto_play = false;
+            return;
+        }
+        Move mv = cached_path[cached_idx];
+        if (!start_pour(mv.from, mv.to, true)) {
+            // Cached path became invalid; clear so next press recomputes cleanly.
+            clear_plan();
+            return;
+        }
+        ++cached_idx;
+        show_hint = false;
+        auto_cooldown = 0.14f;
+    }
+
+    void toggle_hint() {
+        finish_active_pour();
+        if (PhysicsEngine::is_won(board)) return;
+        if (show_hint) {
+            show_hint = false;
+            return;
+        }
+        if (ensure_solution()) {
+            show_hint = true;
+        }
+    }
+
+    void toggle_mode() {
+        finish_active_pour();
+        mode = (mode == SolverMode::Optimal) ? SolverMode::Weighted : SolverMode::Optimal;
+        clear_plan();
+    }
+
+    void update_animations(float dt) {
+        if (lift_anim.size() != board.board.size()) {
+            lift_anim.assign(board.board.size(), 0.0f);
+        }
+        for (std::size_t i = 0; i < lift_anim.size(); ++i) {
+            float target = (static_cast<int>(i) == selected_flask) ? 1.0f : 0.0f;
+            float speed = 14.0f;
+            lift_anim[i] += (target - lift_anim[i]) * std::min(1.0f, dt * speed);
+        }
+
+        if (pour.active) {
+            pour.elapsed += dt;
+            if (pour.elapsed >= pour.duration) {
+                finish_active_pour();
+            }
+        } else if (auto_play) {
+            auto_cooldown -= dt;
+            if (auto_cooldown <= 0.0f) {
+                if (PhysicsEngine::is_won(board)) {
+                    auto_play = false;
+                } else {
+                    step_ai_move();
+                }
+            }
+        }
+    }
+
+    DashboardData to_dashboard_data() const {
+        DashboardData d;
+        d.num_colors = num_colors;
+        d.empty_flasks = empty_flasks;
+        d.seed = seed;
+        d.moves_taken = static_cast<int>(history.size());
+        d.has_cached_path = (cached_idx < cached_path.size());
+        d.remaining_ai_moves = d.has_cached_path
+                                   ? static_cast<int>(cached_path.size() - cached_idx)
+                                   : 0;
+        d.auto_play = auto_play;
+        d.show_labels = show_labels;
+        d.won = PhysicsEngine::is_won(board);
+        d.has_metrics = has_metrics;
+        d.mode = mode;
+        d.metrics = latest_metrics;
+        return d;
+    }
+
+    Move current_hint() const {
+        if (cached_idx < cached_path.size()) return cached_path[cached_idx];
+        return Move{-1, -1};
+    }
+};
+
+void render_scene(int width, int height, const Font& font, const AppState& app) {
+    ClearBackground({17, 21, 28, 255});
+
+    const int play_w = width - Dashboard::kPanelWidth;
+    const BoardLayout layout = Renderer::compute_layout(play_w, height, static_cast<int>(app.board.board.size()));
+
+    // Subtle top header bar in play area.
+    DrawTextEx(font, "Click a flask to pour, or press SPACE to watch A* solve.",
+               {32.0f, 28.0f}, 16.0f, 0.3f, {158, 172, 192, 255});
+
+    const bool won = PhysicsEngine::is_won(app.board);
+    Renderer::draw_board(app.board,
+                         layout,
+                         font,
+                         app.selected_flask,
+                         app.hovered_flask,
+                         app.lift_anim,
+                         app.pour,
+                         app.show_labels,
+                         app.show_hint,
+                         app.current_hint(),
+                         won);
+
+    if (won && !app.pour.active) {
+        Rectangle banner{static_cast<float>(play_w) * 0.5f - 170.0f,
+                         static_cast<float>(height) - 86.0f,
+                         340.0f,
+                         48.0f};
+        DrawRectangleRounded(banner, 0.45f, 10, {28, 74, 54, 240});
+        DrawRectangleRoundedLinesEx(banner, 0.45f, 10, 1.8f, {84, 206, 146, 255});
+        char msg[64];
+        std::snprintf(msg, sizeof(msg), "Solved in %zu moves  |  N: new   R: replay", app.history.size());
+        Vector2 ts = MeasureTextEx(font, msg, 15.0f, 0.4f);
+        DrawTextEx(font, msg,
+                   {banner.x + (banner.width - ts.x) * 0.5f, banner.y + (banner.height - ts.y) * 0.5f},
+                   15.0f, 0.4f, {226, 248, 236, 255});
+    }
+
+    Dashboard::draw(width, height, font, app.to_dashboard_data());
+}
+
+int run_capture(const std::string& out_dir) {
+    std::filesystem::create_directories(out_dir);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(kWindowWidth, kWindowHeight, "Entropy Engine - Capture");
+    Font font = load_ui_font();
+    RenderTexture2D target = LoadRenderTexture(kWindowWidth, kWindowHeight);
+
+    AppState app;
+    // Choose a visually interesting 6-color seed with a clean 12-18 move solve.
+    app.load_level(1u, 6);
+    app.ensure_solution();
+    app.show_hint = true;
+
+    int frame_idx = 0;
+    auto save_frame = [&]() {
+        BeginTextureMode(target);
+        render_scene(kWindowWidth, kWindowHeight, font, app);
+        EndTextureMode();
+
+        Image img = LoadImageFromTexture(target.texture);
+        ImageFlipVertical(&img);
+        char path[512];
+        std::snprintf(path, sizeof(path), "%s/frame_%03d.png", out_dir.c_str(), frame_idx++);
+        ExportImage(img, path);
+        UnloadImage(img);
+    };
+
+    // Brief opening hold showing the starting board + first AI hint arrow.
+    for (int i = 0; i < 12; ++i) save_frame();
+
+    // Animate every AI pour at 15 fps (dt = 1/15s gives crisp smooth GIF playback).
+    const float dt = 1.0f / 15.0f;
+    app.show_hint = false;
+    app.auto_play = true;
+    int guard = 0;
+    while (guard < 420 && (!PhysicsEngine::is_won(app.board) || app.pour.active)) {
+        app.update_animations(dt);
+        save_frame();
+        ++guard;
+    }
+
+    // Hold on the solved state.
+    for (int i = 0; i < 18; ++i) save_frame();
+
+    UnloadRenderTexture(target);
+    if (font.texture.id != GetFontDefault().texture.id) UnloadFont(font);
+    CloseWindow();
+    std::printf("Captured %d frames to %s\n", frame_idx, out_dir.c_str());
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--capture") {
+        return run_capture(argv[2]);
+    }
+
+    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    InitWindow(kWindowWidth, kWindowHeight, "Entropy Engine");
+    SetTargetFPS(60);
+    Font font = load_ui_font();
+
+    AppState app;
+    app.load_level(1u, kDefaultColors);
 
     while (!WindowShouldClose()) {
-        
-        // input
-        if(IsKeyPressed(KEY_SPACE)) {
-            // A* call big gun
-            latest_ai_data = Solver::solve_astar(current_board);
-            
-            if(latest_ai_data.success && !latest_ai_data.path.empty()) {
-                Move next_move = latest_ai_data.path[0];
-                current_board = PhysicsEngine::do_pour(current_board, next_move.from, next_move.to);
-            }
-            selected_flask = -1; 
+        const float dt = std::min(GetFrameTime(), 0.05f);
+        const int play_w = kWindowWidth - Dashboard::kPanelWidth;
+        const BoardLayout layout =
+            Renderer::compute_layout(play_w, kWindowHeight, static_cast<int>(app.board.board.size()));
+
+        const Vector2 mouse = GetMousePosition();
+        app.hovered_flask = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
+
+        if (IsKeyPressed(KEY_SPACE)) app.step_ai_move();
+        if (IsKeyPressed(KEY_A)) {
+            app.auto_play = !app.auto_play;
+            app.auto_cooldown = 0.0f;
+            if (app.auto_play && !app.ensure_solution()) app.auto_play = false;
+        }
+        if (IsKeyPressed(KEY_H)) app.toggle_hint();
+        if (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_U)) app.undo();
+        if (IsKeyPressed(KEY_R)) app.restart();
+        if (IsKeyPressed(KEY_N)) app.load_level(random_seed(), app.num_colors);
+        if (IsKeyPressed(KEY_M)) app.toggle_mode();
+        if (IsKeyPressed(KEY_C)) app.show_labels = !app.show_labels;
+        if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD) || IsKeyPressed(KEY_UP)) {
+            if (app.num_colors < kMaxColors) app.load_level(app.seed, app.num_colors + 1);
+        }
+        if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT) || IsKeyPressed(KEY_DOWN)) {
+            if (app.num_colors > kMinColors) app.load_level(app.seed, app.num_colors - 1);
         }
 
-        if(IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            int mx = GetMouseX();
-            int my = GetMouseY();
-
-            int start_x = 100;
-            int y = 150;
-            int spacing = 100;
-            int clicked_idx = -1;
-
-            for(int i = 0; i < (int)current_board.board.size(); i++) {
-                int fx = start_x + (i * spacing);
-                if(mx >= fx && mx <= fx + 60 && my >= y && my <= y + 200) {
-                    clicked_idx = i;
-                    break;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            app.finish_active_pour();
+            app.auto_play = false;
+            const int clicked = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
+            if (clicked == -1) {
+                app.selected_flask = -1;
+            } else if (app.selected_flask == -1) {
+                if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
+                    app.selected_flask = clicked;
                 }
-            }
-
-            if(clicked_idx != -1) {
-                if(selected_flask == -1) {
-                    if(!current_board.board[clicked_idx].colors.empty()) {
-                        selected_flask = clicked_idx;
-                    }
+            } else if (clicked == app.selected_flask) {
+                app.selected_flask = -1;
+            } else if (!app.start_pour(app.selected_flask, clicked, false)) {
+                if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
+                    app.selected_flask = clicked;
                 } else {
-                    if(PhysicsEngine::can_pour(current_board, selected_flask, clicked_idx)) {
-                        current_board = PhysicsEngine::do_pour(current_board, selected_flask, clicked_idx);
-                        // manual move means the AI path is stale
-                        latest_ai_data = AIMetrics{};
-                    }
-                    selected_flask = -1; 
+                    app.selected_flask = -1;
                 }
-            } else {
-                selected_flask = -1;
             }
         }
 
-        // draw
+        app.update_animations(dt);
+
         BeginDrawing();
-        ClearBackground(GetColor(0x181818ff)); 
-
-        DrawText("Left Click to Pour | Press SPACE to trigger AI Graph Search", 20, 20, 20, LIGHTGRAY);
-        
-        Renderer::draw_board(current_board, selected_flask);
-        
-        Dashboard::draw(screen_w, screen_h, latest_ai_data);
-
+        render_scene(kWindowWidth, kWindowHeight, font, app);
         EndDrawing();
     }
 
+    if (font.texture.id != GetFontDefault().texture.id) UnloadFont(font);
     CloseWindow();
     return 0;
 }
