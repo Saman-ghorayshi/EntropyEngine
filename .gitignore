@@ -23,6 +23,7 @@
 
 # CMake / Build folders
 build/
+build-*/
 out/
 .cmake/
 _deps/
