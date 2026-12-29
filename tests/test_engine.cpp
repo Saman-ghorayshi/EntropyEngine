@@ -1,5 +1,6 @@
 #include <cassert>
 #include <iostream>
+#include <unordered_set>
 #include "../include/core/GameState.hpp"
 #include "../include/core/PhysicsEngine.hpp"
 #include "../include/core/LevelGen.hpp"
@@ -235,12 +236,131 @@ static void test_levelgen_solvable() {
     }
 }
 
-static void test_solver_fast_won_small() {
-    // 3 colors, 4 units each, 2 empties: a real solvable layout.
-    GameState s = make_board({{1,2,3,1},{3,1,2,3},{2,3,1,2},{},{}});
-    auto m = Solver::solve_astar(s);
-    CHECK(m.success);
-    CHECK(m.compute_time_ms < 1000.0);
+static int bfs_optimal_length(const GameState& start, int max_states = 50000) {
+    if (PhysicsEngine::is_won(start)) return 0;
+    std::queue<std::pair<GameState, int>> q;
+    std::unordered_set<CanonicalKey> seen;
+    seen.insert(start.canonical_key());
+    q.push({start, 0});
+    int popped = 0;
+    while (!q.empty() && popped < max_states) {
+        auto [cur, dist] = q.front();
+        q.pop();
+        ++popped;
+        const int n = static_cast<int>(cur.board.size());
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                if (!PhysicsEngine::can_pour(cur, i, j)) continue;
+                GameState next = PhysicsEngine::do_pour(cur, i, j);
+                if (PhysicsEngine::is_won(next)) return dist + 1;
+                CanonicalKey k = next.canonical_key();
+                if (seen.insert(k).second) {
+                    q.push({std::move(next), dist + 1});
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+static void test_solver_matches_bfs_optimal() {
+    int suboptimal = 0;
+    for (std::uint32_t seed = 1; seed <= 30; ++seed) {
+        GameState s = LevelGen::make_level(3, 2, 25, seed);
+        int opt = bfs_optimal_length(s);
+        CHECK(opt >= 0);
+
+        SolverOptions opt_opts;
+        opt_opts.mode = SolverMode::Optimal;
+        auto m = Solver::solve_astar(s, opt_opts);
+        CHECK(m.success);
+        CHECK(m.status == SolveStatus::Solved);
+        if (static_cast<int>(m.path.size()) != opt) {
+            std::cout << "seed " << seed << ": solver=" << m.path.size() << " bfs=" << opt << "\n";
+            ++suboptimal;
+        }
+        GameState replay = s;
+        for (const auto& mv : m.path) CHECK(PhysicsEngine::apply_pour(replay, mv.from, mv.to));
+        CHECK(PhysicsEngine::is_won(replay));
+
+        SolverOptions w_opts;
+        w_opts.mode = SolverMode::Weighted;
+        w_opts.weight = 2.0;
+        auto mw = Solver::solve_astar(s, w_opts);
+        CHECK(mw.success);
+        CHECK(static_cast<int>(mw.path.size()) >= opt);
+        GameState w_replay = s;
+        for (const auto& mv : mw.path) CHECK(PhysicsEngine::apply_pour(w_replay, mv.from, mv.to));
+        CHECK(PhysicsEngine::is_won(w_replay));
+    }
+    CHECK(suboptimal == 0);
+}
+
+static void test_heuristic_admissible_and_consistent() {
+    // Extra bottom block rule: two half flasks of color 1 need 1 pour.
+    CHECK(Solver::admissible_heuristic(make_board({{1,1}, {1,1}, {}})) == 1);
+    // Two complete flasks of color 1 (8 units total, max_cap 4) are already solved.
+    CHECK(Solver::admissible_heuristic(make_board({{1,1,1,1}, {1,1,1,1}, {}})) == 0);
+    // Already won board has h == 0.
+    CHECK(Solver::admissible_heuristic(make_board({{1,1,1,1}, {2,2,2,2}, {}})) == 0);
+
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        GameState s = LevelGen::make_level(3, 2, 25, seed);
+        int hs = Solver::admissible_heuristic(s);
+        int opt = bfs_optimal_length(s);
+        CHECK(hs <= opt);
+
+        const int n = static_cast<int>(s.board.size());
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                if (!PhysicsEngine::can_pour(s, i, j)) continue;
+                GameState next = PhysicsEngine::do_pour(s, i, j);
+                int hnext = Solver::admissible_heuristic(next);
+                CHECK(hs <= 1 + hnext);
+            }
+        }
+    }
+}
+
+static void test_solver_unsolvable_and_budgets() {
+    // Empty board.
+    auto empty_m = Solver::solve_astar(GameState{});
+    CHECK(!empty_m.success);
+    CHECK(empty_m.status == SolveStatus::Unsolvable);
+
+    // Deadlocked board with no legal pours.
+    GameState stuck = make_board({{1,2,1}, {2,1,2}});
+    auto stuck_m = Solver::solve_astar(stuck);
+    CHECK(!stuck_m.success);
+    CHECK(stuck_m.status == SolveStatus::Unsolvable);
+
+    // Hard node limit stops search cleanly.
+    GameState s = LevelGen::make_level(5, 2, 60, 7u);
+    SolverOptions tiny;
+    tiny.max_nodes = 1;
+    auto limit_m = Solver::solve_astar(s, tiny);
+    CHECK(!limit_m.success);
+    CHECK(limit_m.status == SolveStatus::LimitReached);
+    CHECK(limit_m.nodes_explored == 1);
+}
+
+static void test_solver_canonical_reduces_nodes() {
+    SolverOptions canon;
+    canon.canonicalize = true;
+    canon.prune_symmetry = true;
+    SolverOptions raw;
+    raw.canonicalize = false;
+    raw.prune_symmetry = false;
+    raw.max_nodes = 100000;
+
+    GameState s = LevelGen::make_level(6, 2, 120, 1u);
+    auto mc = Solver::solve_astar(s, canon);
+    auto mr = Solver::solve_astar(s, raw);
+    CHECK(mc.success);
+    CHECK(mr.success);
+    CHECK(mc.path.size() == mr.path.size());
+    CHECK(mc.nodes_explored < mr.nodes_explored);
+    CHECK(mc.nodes_generated < mr.nodes_generated);
 }
 
 int main() {
@@ -259,7 +379,10 @@ int main() {
     test_solver_wins_solvable();
     test_solver_already_won();
     test_levelgen_solvable();
-    test_solver_fast_won_small();
+    test_solver_matches_bfs_optimal();
+    test_heuristic_admissible_and_consistent();
+    test_solver_unsolvable_and_budgets();
+    test_solver_canonical_reduces_nodes();
 
     if(failed) {
         std::cout << failed << " test(s) failed\n";
