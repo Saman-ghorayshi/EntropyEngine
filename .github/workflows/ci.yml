@@ -2,17 +2,65 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/*]
   pull_request:
 
 jobs:
-  tests:
+  linux-headless:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: configure (tests only, no GUI)
-        run: cmake -B build -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_TESTS=ON
+      - name: configure (Release, tests + bench)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
       - name: build
         run: cmake --build build -- -j
-      - name: run tests
-        run: cd build && ctest --output-on-failure
+      - name: test
+        run: ctest --test-dir build --output-on-failure
+      - name: benchmark smoke check
+        run: ./build/entropy_bench --seeds 5 --colors 4,6
+
+  linux-asan-ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure (ASan + UBSan)
+        run: >
+          cmake -B build-asan
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer -g"
+          -DENTROPY_BUILD_APP=OFF
+          -DENTROPY_BUILD_BENCH=OFF
+          -DENTROPY_BUILD_TESTS=ON
+      - name: build
+        run: cmake --build build-asan -- -j
+      - name: test
+        run: ctest --test-dir build-asan --output-on-failure
+
+  linux-app-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install X11 and OpenGL headers
+        run: >
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends
+          libasound2-dev libx11-dev libxrandr-dev libxi-dev
+          libgl1-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev
+          libwayland-dev libxkbcommon-dev
+      - name: configure
+        run: cmake -B build-app -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=ON -DENTROPY_BUILD_BENCH=OFF -DENTROPY_BUILD_TESTS=OFF
+      - name: build GUI binary
+        run: cmake --build build-app --target EntropyEngine -- -j
+
+  windows-headless:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure
+        run: cmake -B build -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
+      - name: build
+        run: cmake --build build --config Release --parallel
+      - name: test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: benchmark smoke check
+        run: ./build/Release/entropy_bench.exe --seeds 5 --colors 4,6

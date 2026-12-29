@@ -386,10 +386,10 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_M)) app.toggle_mode();
         if (IsKeyPressed(KEY_C)) app.show_labels = !app.show_labels;
         if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD) || IsKeyPressed(KEY_UP)) {
-            app.load_level(app.seed, app.num_colors + 1);
+            if (app.num_colors < kMaxColors) app.load_level(app.seed, app.num_colors + 1);
         }
         if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT) || IsKeyPressed(KEY_DOWN)) {
-            app.load_level(app.seed, app.num_colors - 1);
+            if (app.num_colors > kMinColors) app.load_level(app.seed, app.num_colors - 1);
         }
 
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {

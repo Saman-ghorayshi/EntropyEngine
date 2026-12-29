@@ -19,6 +19,7 @@ struct BoardLayout {
     float gap_x = 26.0f;
     float gap_y = 44.0f;
     float lift_px = 26.0f;
+    float area_w = 0.0f;
     float origin_x = 0.0f;
     float origin_y = 0.0f;
     std::vector<Rectangle> rects;
@@ -83,6 +84,7 @@ public:
     static BoardLayout compute_layout(int area_w, int area_h, int num_flasks) {
         BoardLayout layout;
         layout.count = num_flasks;
+        layout.area_w = static_cast<float>(area_w);
         if (num_flasks <= 0) return layout;
 
         layout.rows = (num_flasks <= 8) ? 1 : 2;
@@ -236,8 +238,7 @@ public:
             const float tilt_span = src_r.height * 0.92f;
             if (dir > 0.0f && dst_r.x + dst_r.width * 0.5f - tilt_span < 16.0f) {
                 dir = -1.0f;
-            } else if (dir < 0.0f && dst_r.x + dst_r.width * 0.5f + tilt_span >
-                       static_cast<float>(layout.rects.back().x + layout.rects.back().width) + 48.0f) {
+            } else if (dir < 0.0f && dst_r.x + dst_r.width * 0.5f + tilt_span > layout.area_w - 16.0f) {
                 dir = 1.0f;
             }
 

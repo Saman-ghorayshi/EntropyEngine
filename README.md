@@ -1,175 +1,103 @@
 # Entropy Engine
 
-<p align="left">
-  <img alt="Language" src="https://img.shields.io/badge/C%2B%2B-20-00599c">
-  <img alt="Build" src="https://img.shields.io/badge/CMake-CTest-064f8c">
-  <img alt="Graphics" src="https://img.shields.io/badge/UI-raylib%20%2F%20OpenGL%203.3-d29922">
-  <img alt="Algorithm" src="https://img.shields.io/badge/search-Canonicalized%20A*-2ea44f">
-</p>
+A C++20 water-sort puzzle solver and visualizer using optimal A\* with canonical state deduplication.
 
-A water-sort puzzle solver and visualizer written in **C++20** with **raylib**. A
-randomly generated level of N bottles (each capped at 4 units, each unit one
-of N colors) is shuffled by reverse-pouring. The player pours top-of-stack
-color from one flask onto another if the colors match (or the destination is
-empty). Hitting `SPACE` runs A* over the board state and advances one move per
-key press; a side panel shows nodes explored, compute time, and the length of
-the full solve path the search returned.
+![Entropy Engine solving a 6-color water-sort board](assets/demo.gif)
 
-```mermaid
-flowchart LR
-    S["GameState<br/>(N flasks × 4 units)"] --> C["Canonicalize<br/>Sort flask keys"]
-    C --> H["std::hash&lt;GameState&gt;<br/>+ operator=="]
-    H --> V["Visited Set<br/>(~100× fewer states)"]
-    V --> A["A* Priority Queue<br/>f = g + 2 × color transitions"]
+Click flasks to pour manually, or press `SPACE` / `A` to watch A\* solve the board while showing nodes explored, nodes generated, solve time, and remaining queued moves.
+
+## Build and Run
+
+### Headless tests and benchmark (no GUI, no raylib)
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/entropy_bench --random --seeds 25 --colors 4,6,8,10
 ```
 
-The puzzle itself is a nice small state-space-search problem. The interesting
-part is the state-dedup trick (flasks are unordered in the puzzle, so two
-boards with the same flasks in different slots are the same state) and the
-admissibility question on the heuristic (it overcounts color boundaries, so
-A* finds a solution but not provably the shortest one).
+### Desktop visualizer (raylib 5.5)
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target EntropyEngine -j
+./build/EntropyEngine
+```
+
+raylib is fetched at tag `5.5` via CMake `FetchContent`. On Linux, install the standard X11/OpenGL dev packages (`libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-dev libasound2-dev`). Pass `--capture <dir>` to render a reproducible seeded solve into PNG frames offscreen.
+
+## Controls
+
+| Key | Action | Key | Action |
+| :--- | :--- | :--- | :--- |
+| `Click` | Select / pour flask | `SPACE` | Solve once and step one AI move |
+| `A` | Toggle auto-play | `H` | Toggle next-move hint arrow |
+| `Z` / `U` | Undo last move | `R` | Restart current seed |
+| `N` | New random seed | `M` | Toggle Optimal A\* / Weighted 2x |
+| `+` / `-` | Change color count (3–10) | `C` | Toggle colorblind labels |
+
+## How It Works
+
+- **Canonical state packing (`include/core/GameState.hpp`).** Flask order does not affect the puzzle, so swapping two slots produces the same logical state. For standard boards (up to 16 flasks, 4 layers, colors 1–63), each flask packs `max_cap` and its four color slots into a single `uint32_t`, sorted on the stack and mixed with `splitmix64` — avoiding heap allocations during hashing and equality checks. Larger boards fall back to an exact length-prefixed `std::vector<int>` encoding.
+- **Invertible level generator (`include/core/LevelGen.hpp`).** Levels start solved and apply seeded `std::mt19937` reverse pours where each step leaves the source either empty or matching the poured color and places it onto an empty or non-matching top. Every forward `PhysicsEngine::do_pour(to, from)` strictly undoes its reverse step, guaranteeing solvability by induction (including with 1 empty flask).
+- **Admissible heuristic (`include/ai/Solver.hpp`).**
+  `h(s) = color_transitions(s) + sum_c max(0, bottom_flasks(c) - ceil(total_c / max_cap))`.
+  Every legal pour clears at most one adjacent color boundary or reduces an extra bottom block of color `c` by one, never both (pouring a non-bottom block into an empty flask increases `bottom_flasks` by 1 while removing 1 transition). That makes `h` admissible and consistent, so `Optimal` A\* finds shortest solutions.
+- **Flat arena search (`include/ai/Solver.hpp`).** Queue entries store only `(f, h, g, node_idx)` instead of copying full move vectors. A `best_g` map with per-node `superseded` flags lets Weighted A\* (`w = 2.0`) re-open cheaper paths safely, skips pouring mono-color flasks into empty flasks and duplicate empty targets, and enforces `max_nodes` / `max_time_ms` budgets so hard or unsolvable boards return `LimitReached` or `Unsolvable`.
+
+## Benchmarks
+
+Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench` across 25 seeds with 2 empty flasks (`max_nodes=100000`):
+
+### Uniform random shuffles
+
+| Colors | Variant | Solved | Avg Explored | Avg Generated | Avg Moves | Avg Time |
+| ---: | :--- | :---: | ---: | ---: | ---: | ---: |
+| 4 | Raw Optimal | 25/25 | 16.7 | 84.1 | 10.8 | 0.140 ms |
+| 4 | Canon+Sym Optimal | 25/25 | 14.1 | 44.7 | 10.8 | 0.083 ms |
+| 4 | Canon+Sym W=2.0 | 25/25 | 12.2 | 37.6 | 11.0 | 0.059 ms |
+| 6 | Raw Optimal | 25/25 | 65.0 | 250.0 | 17.6 | 0.468 ms |
+| 6 | Canon+Sym Optimal | 25/25 | 46.2 | 138.0 | 17.6 | 0.286 ms |
+| 6 | Canon+Sym W=2.0 | 25/25 | 19.3 | 67.4 | 18.0 | 0.129 ms |
+| 8 | Raw Optimal | 25/25 | 105.1 | 387.9 | 24.3 | 0.725 ms |
+| 8 | Canon+Sym Optimal | 25/25 | 68.2 | 185.6 | 24.3 | 0.484 ms |
+| 8 | Canon+Sym W=2.0 | 25/25 | 29.3 | 88.6 | 25.1 | 0.175 ms |
+| 10 | Raw Optimal | 25/25 | 319.2 | 831.0 | 31.2 | 2.428 ms |
+| 10 | Canon+Sym Optimal | 25/25 | 192.8 | 408.7 | 31.2 | 1.083 ms |
+| 10 | Canon+Sym W=2.0 | 25/25 | 58.8 | 142.0 | 32.6 | 0.372 ms |
+
+Because the admissible heuristic already prunes most dead ends, canonical deduplication plus symmetry pruning gives a measured **~2.0×–2.2×** speedup on 10-color random boards (rather than an order-of-magnitude gap against unguided BFS), while Weighted A\* (`w = 2.0`) cuts average 10-color solve time to **0.37 ms** at roughly +1.4 moves.
+
+### Reverse-pour generated levels
+
+| Colors | Variant | Solved | Avg Explored | Avg Generated | Avg Moves | Avg Time |
+| ---: | :--- | :---: | ---: | ---: | ---: | ---: |
+| 4 | Canon+Sym Optimal | 25/25 | 10.9 | 43.8 | 9.1 | 0.101 ms |
+| 6 | Canon+Sym Optimal | 25/25 | 22.5 | 93.2 | 13.1 | 0.232 ms |
+| 8 | Canon+Sym Optimal | 25/25 | 35.6 | 131.1 | 17.4 | 0.366 ms |
+| 10 | Canon+Sym Optimal | 25/25 | 37.2 | 126.1 | 20.4 | 0.258 ms |
+
+## Known Limitations
+
+- The solver runs synchronously on the UI thread with a 250k-node / 2-second cap; normal 3–10 color boards solve in ~1 ms, though adversarial custom boards hitting the cap will pause briefly before showing `NODE LIMIT HIT`.
+- UI text loads a system sans-serif font (`Segoe UI`, `Arial`, `DejaVu Sans`, or `Liberation Sans`) when available and falls back to raylib's default bitmap font otherwise.
+- `empty_flasks` is fixed to `2` in the GUI (the core library and `entropy_bench --empties` support arbitrary counts).
 
 ## Layout
 
-```
- +----------------------------------------------------+
- | Left Click to Pour | Press SPACE to AI Search      |
- |                                                    |
- |  [R]  [ ]  [G]  [Y]  [P]  [B]  [GB]    +----------+|
- |  [R]  [ ]  [G]  [Y]  [P]  [B]  [G ]   |AI TELEMETRY||
- |  [R]  [ ]  [B]  [Y]  [P]  [B]  [ ]    |A* Heuristic||
- |  [B]  [ ]  [ ]  [Y]  [P]  [G]  [ ]    |IDLE        ||
- |                                        |nodes: 0   ||
- |  ^ selection lifts the flask           |time: 0 ms ||
- |                                        +----------+|
- +----------------------------------------------------+
-```
-
-Each flask is a stack of color IDs (1=red, 2=blue, 3=green, 4=yellow,
-5=purple, 6=orange). The bottom of the stack is index 0; the top is what
-`back()` returns and what gets poured. Click a non-empty flask to lift it,
-click a second flask to pour (or another empty flask to put the first back
-without pouring).
-
-## How it works
-
-**Level generation.** `LevelGen::make_level(num_colors, num_empty, mix_steps)`
-builds N solved flasks (4 of same color each), adds E empty flasks, then
-randomly reverse-pours `mix_steps` times. Reverse-pours are guaranteed legal
-(A can pour into B if either B is empty or B's top matches A's top and B has
-room), so the shuffling always produces a legal, solvable start state.
-
-**Pours.** `PhysicsEngine::can_pour` checks: not same flask, source has
-liquid, destination has room, and either destination is empty or its top
-color matches the source's top. `do_pour` then pops the entire contiguous
-block of the same color off the source stack and pushes it onto the destination
-until either the source runs out of that color or the destination is full.
-
-**Search.** `Solver::solve_astar` is a standard A* over the state graph.
-`g = moves so far`, `h = 2 * number of color transitions inside any flask`
-(every place two adjacent units differ in a flask). `h` is *not* admissible:
-a flask with two color blocks needs at least one pour but our heuristic
-charges it as two, so A* here returns a valid solve, not the shortest one.
-The visited set uses `GameState::operator==` and `std::hash<GameState>` which
-both canonicalize by sorting each flask's key string first -- two boards that
-differ only by flask order compare equal and hash the same, so the solver
-does not re-expand permutation-equivalent states. This is the difference
-between the solver exploring 50 nodes vs 5000 on a 5-color board.
-
-**Telemetry.** Each SPACE press runs A* from the current board, saves the
-returned path, and plays only path[0]. Subsequent SPACE presses re-solve from
-the new (one-move-advanced) state. The dashboard shows `Full Solve Length`
-(the path length the most recent solve found) and not "moves remaining",
-because the engine recomputes from scratch each press and the displayed path
-goes stale the moment a move is applied. A manual click-pour clears the
-telemetry because the path is no longer valid for a board the player changed
-by hand.
-
-## Build
-
-```
-cmake -B build
-cmake --build build --config Debug
-```
-
-The GUI target (`EntropyEngine`) links raylib, fetched via CMake
-`FetchContent`, which builds its own GLFW -- you need an OpenGL 3.3 driver on
-the build machine. On Windows the executable lands in `build/Debug/`. On
-Linux you also need the X11 / GL dev headers that raylib's GLFW expects
-(`libx11-dev`, `libxrandr-dev`, `libxinerama-dev`, `libxcursor-dev`,
-`libxi-dev`, `libgl-dev`, ...).
-
-If you only want the engine tests (no GUI, no raylib, no GL):
-
-```
-cmake -B build -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_TESTS=ON
-cmake --build build
-cd build && ctest --output-on-failure
-```
-
-## Tests
-
-`tests/test_engine.cpp` is a single `main` with `CHECK(...)` asserts, no
-framework. It covers:
-- `Flask::is_done` edge cases (empty, partial, partial-but-mixed, full-same)
-- `PhysicsEngine::can_pour` (self-pour, empty source, full dest, empty dest,
-  matching top, mismatched top)
-- `PhysicsEngine::do_pour` (block moves, stop at cap leaving remainder behind)
-- `GameState` canonicalization: permutation-equivalent boards compare equal
-  and hash equal; non-equivalent boards do not
-- A* on a minimal scrambled level: succeeds, returns a non-empty path, and
-  replaying the path yields a won state
-- A* on an already-won board: succeeds with empty path and at most 1 node
-  explored
-- A* on a real 3-color, 4-unit, 2-empty layout: solves in under 1 second
-- `LevelGen` determinism: 5 boards generated from `srand(42)` all solve
-
-Run with `ctest --output-on-failure` from the build dir.
-
-## Known limitations
-
-- **Heuristic is not admissible.** `h = 2 * transitions` overcounts a flask
-  that has two adjacent differing color blocks: that flask needs at least one
-  pour to fix but the heuristic charges it as two. A* still finds a *valid*
-  solve because the search is complete, but the path is not guaranteed
-  shortest. To get optimal paths, replace the heuristic with one counting
-  flasks-not-yet-done (or the count of distinct color blocks minus number of
-  completed flasks -- that is admissible).
-- **A* recomputes from scratch every SPACE press.** The engine plays one move
-  per press and throws the rest of the path away; the next press re-solves
-  from the new state. This is fine on small boards (compute time is logged in
-  the panel) but on a 7-color or larger board it visibly stalls the UI for
-  the duration of the solve. The lazy fix is one CMake flag toggling
-  "auto-play the whole path at 1 move per N ms" -- not implemented because
-  the per-move telemetry reading is more interesting to watch than a solved
-  animation.
-- **`LevelGen` uses `srand(time(NULL))`.** Two levels generated within the
-  same wall-clock second come out identical. Not a concern for human play,
-  but it means the `LevelGen::make_level` test seeds `srand` manually before
-  it runs so the 5-level solver loop is reproducible.
-- **No undo, restart, or level-regen button.** If the board is stuck, close
-  the window and re-launch. The default board is 5 colors / 2 empties / 60
-  mix steps, hardened into `main.cpp` for now.
-- **raylib is pinned to `master` via FetchContent.** A future raylib release
-  could break the build; pin to a release tag (e.g. `5.5`) for reproducible
-  CI.
-
-## Repo layout
-
-```
-CMakeLists.txt          build setup, raylib FetchContent, test target
-LICENSE                 MIT
-include/
-  ai/Solver.hpp         A* solver, heuristic, AIMetrics
-  core/GameState.hpp     Flask, GameState, hash, canonical form
-  core/LevelGen.hpp      random shuffler (reverse-pours)
-  core/PhysicsEngine.hpp can_pour / do_pour
-  ui/Dashboard.hpp       raylib telemetry side panel
-  ui/Renderer.hpp       raylib flask drawer
-src/main.cpp            window, input loop, SPACE -> solve_astar
-tests/test_engine.cpp   assert-based engine self-checks
+```text
+include/core/GameState.hpp      Flask, GameState, CanonicalKey, hash
+include/core/PhysicsEngine.hpp  bounds-checked can_pour / apply_pour / is_won
+include/core/LevelGen.hpp       seeded mt19937 invertible reverse-pour generator
+include/ai/Solver.hpp           arena A* (Optimal / Weighted), heuristic, budgets
+include/ui/Renderer.hpp         shared layout, hit-testing, glass flasks, pour anim
+include/ui/Dashboard.hpp        side rail telemetry and controls legend
+src/main.cpp                    desktop loop and --capture offscreen exporter
+src/bench_main.cpp              headless CLI benchmark runner
+tests/test_engine.cpp           engine, BFS-optimality, heuristic, and budget checks
 ```
 
 ## License
 
-MIT, see `LICENSE`.
+MIT — see [LICENSE](LICENSE).
