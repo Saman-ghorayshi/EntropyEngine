@@ -1,0 +1,163 @@
+#include "ai/Solver.hpp"
+#include "core/GameState.hpp"
+#include "core/LevelGen.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct BenchConfig {
+    int seeds = 20;
+    int empties = 2;
+    int max_nodes = 100000;
+    double max_time_ms = 5000.0;
+    bool random_shuffle = false;
+    std::vector<int> color_counts = {4, 6, 8, 10};
+};
+
+GameState make_random_shuffle(int colors, int empties, std::uint32_t seed) {
+    std::vector<int> pool;
+    pool.reserve(static_cast<std::size_t>(colors * 4));
+    for (int c = 1; c <= colors; ++c) {
+        for (int k = 0; k < 4; ++k) pool.push_back(c);
+    }
+    std::mt19937 rng(seed);
+    std::shuffle(pool.begin(), pool.end(), rng);
+
+    GameState s;
+    for (int i = 0; i < colors; ++i) {
+        Flask f;
+        f.max_cap = 4;
+        f.colors.assign(pool.begin() + i * 4, pool.begin() + (i + 1) * 4);
+        s.board.push_back(std::move(f));
+    }
+    for (int i = 0; i < empties; ++i) {
+        Flask f;
+        f.max_cap = 4;
+        s.board.push_back(std::move(f));
+    }
+    return s;
+}
+
+struct ModeStats {
+    int solved = 0;
+    int limits = 0;
+    int unsolvable = 0;
+    double total_explored = 0.0;
+    double total_generated = 0.0;
+    double total_len = 0.0;
+    double total_ms = 0.0;
+    std::vector<double> times_ms;
+
+    void record(const AIMetrics& m) {
+        if (m.status == SolveStatus::Solved) {
+            ++solved;
+            total_explored += m.nodes_explored;
+            total_generated += m.nodes_generated;
+            total_len += static_cast<double>(m.path.size());
+            total_ms += m.compute_time_ms;
+            times_ms.push_back(m.compute_time_ms);
+        } else if (m.status == SolveStatus::LimitReached) {
+            ++limits;
+        } else {
+            ++unsolvable;
+        }
+    }
+
+    double avg_explored() const { return solved ? total_explored / solved : 0.0; }
+    double avg_generated() const { return solved ? total_generated / solved : 0.0; }
+    double avg_len() const { return solved ? total_len / solved : 0.0; }
+    double avg_ms() const { return solved ? total_ms / solved : 0.0; }
+};
+
+void print_row(int colors, const char* mode, int total, const ModeStats& st) {
+    std::printf("| %d | %-18s | %2d/%-2d | %8.1f | %9.1f | %5.1f | %7.3f ms |\n",
+                colors, mode, st.solved, total,
+                st.avg_explored(), st.avg_generated(),
+                st.avg_len(), st.avg_ms());
+}
+
+void print_usage(const char* prog) {
+    std::cout << "Usage: " << prog << " [--seeds N] [--empties E] [--max-nodes M] [--random] [--colors c1,c2,...]\n";
+}
+
+std::vector<int> parse_color_list(const std::string& s) {
+    std::vector<int> out;
+    std::size_t pos = 0;
+    while (pos < s.size()) {
+        std::size_t comma = s.find(',', pos);
+        std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+        int val = std::atoi(tok.c_str());
+        if (val >= 2 && val <= 16) out.push_back(val);
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    BenchConfig cfg;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--seeds" && i + 1 < argc) {
+            cfg.seeds = std::max(1, std::atoi(argv[++i]));
+        } else if (arg == "--empties" && i + 1 < argc) {
+            cfg.empties = std::max(1, std::atoi(argv[++i]));
+        } else if (arg == "--max-nodes" && i + 1 < argc) {
+            cfg.max_nodes = std::max(1, std::atoi(argv[++i]));
+        } else if (arg == "--random") {
+            cfg.random_shuffle = true;
+        } else if (arg == "--colors" && i + 1 < argc) {
+            auto parsed = parse_color_list(argv[++i]);
+            if (!parsed.empty()) cfg.color_counts = std::move(parsed);
+        } else if (arg == "--help" || arg == "-h") {
+            print_usage(argv[0]);
+            return 0;
+        } else {
+            std::cerr << "Unknown argument: " << arg << "\n";
+            print_usage(argv[0]);
+            return 2;
+        }
+    }
+
+    std::cout << "EntropyEngine benchmark ("
+              << (cfg.random_shuffle ? "uniform random shuffles" : "reverse-pour levels")
+              << ", " << cfg.seeds << " seeds, "
+              << cfg.empties << " empty flasks, max_nodes=" << cfg.max_nodes << ")\n\n";
+    std::cout << "| Colors | Variant | Solved | Avg Exp | Avg Gen | Len | Avg Time |\n";
+    std::cout << "| ---: | :--- | :---: | ---: | ---: | ---: | ---: |\n";
+
+    for (int colors : cfg.color_counts) {
+        ModeStats raw_opt;
+        ModeStats canon_opt;
+        ModeStats canon_weighted;
+
+        const SolverOptions o_raw{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, false, false};
+        const SolverOptions o_opt{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, true, true};
+        const SolverOptions o_wt{SolverMode::Weighted, 2.0, cfg.max_nodes, cfg.max_time_ms, true, true};
+
+        const int mix_steps = colors * 20;
+        for (int seed = 1; seed <= cfg.seeds; ++seed) {
+            GameState board = cfg.random_shuffle
+                                  ? make_random_shuffle(colors, cfg.empties, static_cast<std::uint32_t>(seed))
+                                  : LevelGen::make_level(colors, cfg.empties, mix_steps, static_cast<std::uint32_t>(seed));
+            raw_opt.record(Solver::solve_astar(board, o_raw));
+            canon_opt.record(Solver::solve_astar(board, o_opt));
+            canon_weighted.record(Solver::solve_astar(board, o_wt));
+        }
+
+        print_row(colors, "Raw Optimal", cfg.seeds, raw_opt);
+        print_row(colors, "Canon+Sym Optimal", cfg.seeds, canon_opt);
+        print_row(colors, "Canon+Sym W=2.0", cfg.seeds, canon_weighted);
+    }
+    return 0;
+}
