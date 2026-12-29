@@ -1,6 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <unordered_set>
+#include "../include/core/BoardCodec.hpp"
 #include "../include/core/GameState.hpp"
 #include "../include/core/PhysicsEngine.hpp"
 #include "../include/core/LevelGen.hpp"
@@ -363,6 +364,54 @@ static void test_solver_canonical_reduces_nodes() {
     CHECK(mc.nodes_generated < mr.nodes_generated);
 }
 
+static void test_board_codec_and_idastar() {
+    // Round-trip encode/decode including colors >= 10 (A..Z) and trailing empties.
+    GameState orig = make_board({{1, 2, 10, 11}, {11, 10, 2, 1}, {}, {}});
+    std::string encoded;
+    CHECK(BoardCodec::encode(orig, encoded));
+    CHECK(encoded == "12AB-BA21--");
+
+    GameState decoded;
+    std::string err;
+    CHECK(BoardCodec::decode(encoded, decoded, err));
+    CHECK(decoded == orig);
+
+    // Lowercase letters accepted cleanly.
+    CHECK(BoardCodec::decode("12ab-ba21--", decoded, err));
+    CHECK(decoded == orig);
+
+    // Invalid board strings fail loudly with a message.
+    CHECK(!BoardCodec::decode("", decoded, err) && !err.empty());
+    CHECK(!BoardCodec::decode("1234", decoded, err) && !err.empty());
+    CHECK(!BoardCodec::decode("12?4--", decoded, err) && !err.empty());
+    CHECK(!BoardCodec::decode("1204--", decoded, err) && !err.empty());
+
+    // IDA* matches exact BFS optimal length across 30 seeded 3-color boards.
+    for (std::uint32_t seed = 1; seed <= 30; ++seed) {
+        GameState s = LevelGen::make_level(3, 2, 25, seed);
+        int opt = bfs_optimal_length(s);
+        SolverOptions opts;
+        opts.mode = SolverMode::IDAStar;
+        auto m = Solver::solve_astar(s, opts);
+        CHECK(m.success);
+        CHECK(m.status == SolveStatus::Solved);
+        CHECK(static_cast<int>(m.path.size()) == opt);
+        GameState replay = s;
+        for (const auto& mv : m.path) CHECK(PhysicsEngine::apply_pour(replay, mv.from, mv.to));
+        CHECK(PhysicsEngine::is_won(replay));
+    }
+
+    // IDA* detects unsolvable boards and respects node budget.
+    auto stuck = Solver::solve_idastar(make_board({{1, 2, 1}, {2, 1, 2}}));
+    CHECK(!stuck.success && stuck.status == SolveStatus::Unsolvable);
+
+    SolverOptions tiny;
+    tiny.mode = SolverMode::IDAStar;
+    tiny.max_nodes = 1;
+    auto lim = Solver::solve_idastar(LevelGen::make_level(5, 2, 60, 7u), tiny);
+    CHECK(!lim.success && lim.status == SolveStatus::LimitReached);
+}
+
 int main() {
     test_flask_done();
     test_can_pour_basic();
@@ -383,6 +432,7 @@ int main() {
     test_heuristic_admissible_and_consistent();
     test_solver_unsolvable_and_budgets();
     test_solver_canonical_reduces_nodes();
+    test_board_codec_and_idastar();
 
     if(failed) {
         std::cout << failed << " test(s) failed\n";

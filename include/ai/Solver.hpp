@@ -19,7 +19,8 @@ struct Move {
 
 enum class SolverMode {
     Optimal,
-    Weighted
+    Weighted,
+    IDAStar
 };
 
 enum class SolveStatus {
@@ -149,6 +150,9 @@ public:
     }
 
     static AIMetrics solve_astar(const GameState& start_state, const SolverOptions& options = {}) {
+        if (options.mode == SolverMode::IDAStar) {
+            return solve_idastar(start_state, options);
+        }
         if (options.canonicalize) {
             return solve_impl<CanonicalKey>(
                 start_state,
@@ -159,6 +163,138 @@ public:
             start_state,
             options,
             [](const GameState& s) { return RawStateKey::from_state(s); });
+    }
+
+    // Optimal Iterative Deepening A* using O(depth) stack frames plus a
+    // per-iteration canonical min-g transposition table to prune cycles and
+    // dominated branches while preserving exact optimality.
+    static AIMetrics solve_idastar(const GameState& start_state, const SolverOptions& options = {}) {
+        AIMetrics metrics;
+        metrics.mode = SolverMode::IDAStar;
+        auto start_time = std::chrono::steady_clock::now();
+
+        auto finish = [&](SolveStatus st) {
+            auto end_time = std::chrono::steady_clock::now();
+            metrics.compute_time_ms =
+                std::chrono::duration<double, std::milli>(end_time - start_time).count();
+            metrics.status = st;
+            metrics.success = (st == SolveStatus::Solved);
+            return metrics;
+        };
+
+        if (start_state.board.empty()) {
+            return finish(SolveStatus::Unsolvable);
+        }
+
+        const int h_start = options.use_heuristic ? admissible_heuristic(start_state) : 0;
+        metrics.heuristic_start = h_start;
+        metrics.nodes_generated = 1;
+
+        if (PhysicsEngine::is_won(start_state)) {
+            metrics.nodes_explored = 1;
+            return finish(SolveStatus::Solved);
+        }
+
+        static constexpr int kInf = std::numeric_limits<int>::max() / 4;
+        static constexpr int kFound = -1;
+        static constexpr int kLimit = -2;
+
+        std::vector<Move> path;
+        std::unordered_map<CanonicalKey, int> iter_min_g;
+        int threshold = h_start;
+        GameState work = start_state;
+
+        auto dfs = [&](auto& self, int g, int bound) -> int {
+            if (options.max_nodes > 0 && metrics.nodes_explored >= options.max_nodes) {
+                return kLimit;
+            }
+            if (options.max_time_ms > 0.0 && (metrics.nodes_explored & 255) == 0) {
+                auto now = std::chrono::steady_clock::now();
+                double elapsed = std::chrono::duration<double, std::milli>(now - start_time).count();
+                if (elapsed >= options.max_time_ms) return kLimit;
+            }
+
+            const int h = options.use_heuristic ? admissible_heuristic(work) : 0;
+            const int f = g + h;
+            if (f > bound) return f;
+
+            ++metrics.nodes_explored;
+            if (g + 1 > metrics.peak_queue_size) {
+                metrics.peak_queue_size = g + 1;
+            }
+
+            if (PhysicsEngine::is_won(work)) {
+                return kFound;
+            }
+
+            CanonicalKey key = work.canonical_key();
+            auto it = iter_min_g.find(key);
+            if (it != iter_min_g.end() && g >= it->second) {
+                return kInf;
+            }
+            iter_min_g[std::move(key)] = g;
+
+            int min_next = kInf;
+            const int n = static_cast<int>(work.board.size());
+            std::vector<int> seen_empty_caps;
+            // Save snapshot for undo; IDA* keeps only O(depth) snapshots on the call stack.
+            GameState saved;
+
+            for (int i = 0; i < n; ++i) {
+                const Flask& src = work.board[static_cast<std::size_t>(i)];
+                if (src.colors.empty()) continue;
+                const bool src_mono = src.is_mono();
+                seen_empty_caps.clear();
+
+                for (int j = 0; j < n; ++j) {
+                    if (i == j) continue;
+                    const Flask& dst = work.board[static_cast<std::size_t>(j)];
+                    const bool dst_empty = dst.colors.empty();
+
+                    if (options.prune_symmetry && dst_empty) {
+                        if (src_mono) continue;
+                        if (std::find(seen_empty_caps.begin(), seen_empty_caps.end(), dst.max_cap) !=
+                            seen_empty_caps.end()) {
+                            continue;
+                        }
+                    }
+
+                    if (!PhysicsEngine::can_pour(work, i, j)) continue;
+                    if (options.prune_symmetry && dst_empty) {
+                        seen_empty_caps.push_back(dst.max_cap);
+                    }
+
+                    saved = work;
+                    PhysicsEngine::apply_pour(work, i, j);
+                    path.push_back(Move{i, j});
+                    ++metrics.nodes_generated;
+
+                    const int res = self(self, g + 1, bound);
+                    if (res == kFound || res == kLimit) return res;
+                    if (res < min_next) min_next = res;
+
+                    path.pop_back();
+                    work = std::move(saved);
+                }
+            }
+            return min_next;
+        };
+
+        while (true) {
+            iter_min_g.clear();
+            const int res = dfs(dfs, 0, threshold);
+            if (res == kFound) {
+                metrics.path = std::move(path);
+                return finish(SolveStatus::Solved);
+            }
+            if (res == kLimit) {
+                return finish(SolveStatus::LimitReached);
+            }
+            if (res >= kInf) {
+                return finish(SolveStatus::Unsolvable);
+            }
+            threshold = res;
+        }
     }
 
 private:

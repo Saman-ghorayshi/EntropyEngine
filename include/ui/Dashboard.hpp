@@ -42,10 +42,18 @@ public:
         y += 32.0f;
 
         // Mode pill.
-        const bool is_opt = (data.mode == SolverMode::Optimal);
-        const char* mode_label = is_opt ? "OPTIMAL A*" : "WEIGHTED 2x";
-        Color mode_bg = is_opt ? Color{34, 68, 108, 255} : Color{92, 62, 30, 255};
-        Color mode_fg = is_opt ? Color{130, 194, 255, 255} : Color{250, 196, 118, 255};
+        const char* mode_label = "OPTIMAL A*";
+        Color mode_bg{34, 68, 108, 255};
+        Color mode_fg{130, 194, 255, 255};
+        if (data.mode == SolverMode::Weighted) {
+            mode_label = "WEIGHTED 2x";
+            mode_bg = {92, 62, 30, 255};
+            mode_fg = {250, 196, 118, 255};
+        } else if (data.mode == SolverMode::IDAStar) {
+            mode_label = "IDA* (OPTIMAL)";
+            mode_bg = {54, 46, 98, 255};
+            mode_fg = {184, 166, 255, 255};
+        }
         draw_pill(font, {x, y, inner_w, 30.0f}, mode_label, mode_bg, mode_fg);
         y += 42.0f;
 
@@ -134,7 +142,7 @@ public:
         }
 
         // Bottom keybind guide pinned cleanly to bottom of rail.
-        float ky = static_cast<float>(screen_h) - 210.0f;
+        float ky = static_cast<float>(screen_h) - 234.0f;
         DrawLineEx({x, ky}, {x + inner_w, ky}, 1.0f, {42, 51, 66, 255});
         ky += 16.0f;
         DrawTextEx(font, "CONTROLS", {x, ky}, 12.0f, 0.9f, {118, 132, 152, 255});
@@ -142,8 +150,9 @@ public:
 
         draw_key_pair(font, x, ky, inner_w, "Click", "Pour", "SPACE", "AI step"); ky += 24.0f;
         draw_key_pair(font, x, ky, inner_w, "A", "Auto-play", "H", "Hint"); ky += 24.0f;
-        draw_key_pair(font, x, ky, inner_w, "Z", "Undo", "R", "Restart"); ky += 24.0f;
-        draw_key_pair(font, x, ky, inner_w, "N", "New seed", "M", "Mode"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "Z", "Undo", "Y", "Redo"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "R", "Restart", "N", "New seed"); ky += 24.0f;
+        draw_key_pair(font, x, ky, inner_w, "M", "Mode", "B", "Copy board"); ky += 24.0f;
         draw_key_pair(font, x, ky, inner_w, "+/-", "Colors", "C", data.show_labels ? "Labels on" : "Labels");
     }
 

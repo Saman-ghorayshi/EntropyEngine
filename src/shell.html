@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Entropy Engine — Water-Sort A* Solver</title>
+  <meta name="description" content="C++20 water-sort puzzle solver and visualizer with optimal A*, weighted A*, and IDA* running in WebAssembly.">
+  <meta property="og:title" content="Entropy Engine — Water-Sort A* Solver">
+  <meta property="og:description" content="Solve water-sort boards interactively or watch optimal A* / IDA* solve them in your browser.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/Saman-ghorayshi/EntropyEngine/main/assets/screenshot.png">
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -18,6 +22,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      touch-action: manipulation;
     }
     canvas.emscripten {
       display: block;

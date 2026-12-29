@@ -1,4 +1,5 @@
 #include "ai/Solver.hpp"
+#include "core/BoardCodec.hpp"
 #include "core/GameState.hpp"
 #include "core/LevelGen.hpp"
 #include "core/PhysicsEngine.hpp"
@@ -60,6 +61,10 @@ struct AppState {
     GameState start_board;
     GameState board;
     std::vector<GameState> history;
+    std::vector<GameState> redo_stack;
+    bool custom_board = false;
+    std::string toast;
+    float toast_timer = 0.0f;
 
     int selected_flask = -1;
     int hovered_flask = -1;
@@ -92,22 +97,57 @@ struct AppState {
         pour = PourAnimation{};
     }
 
+    void set_toast(std::string msg) {
+        toast = std::move(msg);
+        toast_timer = 2.0f;
+    }
+
     void load_level(std::uint32_t new_seed, int colors) {
         pour = PourAnimation{};
+        custom_board = false;
         seed = new_seed;
         num_colors = std::clamp(colors, kMinColors, kMaxColors);
         start_board = LevelGen::make_level(num_colors, empty_flasks, num_colors * 20, seed);
         board = start_board;
         history.clear();
+        redo_stack.clear();
         selected_flask = -1;
         lift_anim.assign(board.board.size(), 0.0f);
         clear_plan();
+    }
+
+    bool load_custom_board(const std::string& code, std::string& out_err) {
+        GameState decoded;
+        if (!BoardCodec::decode(code, decoded, out_err)) {
+            return false;
+        }
+        pour = PourAnimation{};
+        custom_board = true;
+        start_board = decoded;
+        board = decoded;
+        history.clear();
+        redo_stack.clear();
+        int max_color = 0;
+        int empties = 0;
+        for (const Flask& f : board.board) {
+            if (f.colors.empty()) ++empties;
+            for (int c : f.colors) {
+                if (c > max_color) max_color = c;
+            }
+        }
+        num_colors = std::max(1, max_color);
+        empty_flasks = empties;
+        selected_flask = -1;
+        lift_anim.assign(board.board.size(), 0.0f);
+        clear_plan();
+        return true;
     }
 
     void restart() {
         pour = PourAnimation{};
         board = start_board;
         history.clear();
+        redo_stack.clear();
         selected_flask = -1;
         clear_plan();
     }
@@ -115,8 +155,19 @@ struct AppState {
     void undo() {
         finish_active_pour();
         if (history.empty()) return;
+        redo_stack.push_back(board);
         board = std::move(history.back());
         history.pop_back();
+        selected_flask = -1;
+        clear_plan();
+    }
+
+    void redo() {
+        finish_active_pour();
+        if (redo_stack.empty()) return;
+        history.push_back(board);
+        board = std::move(redo_stack.back());
+        redo_stack.pop_back();
         selected_flask = -1;
         clear_plan();
     }
@@ -133,6 +184,7 @@ struct AppState {
 
         PhysicsEngine::apply_pour(next, from, to);
         history.push_back(board);
+        redo_stack.clear();
 
         pour.active = true;
         pour.from = from;
@@ -205,11 +257,16 @@ struct AppState {
 
     void toggle_mode() {
         finish_active_pour();
-        mode = (mode == SolverMode::Optimal) ? SolverMode::Weighted : SolverMode::Optimal;
+        if (mode == SolverMode::Optimal) mode = SolverMode::Weighted;
+        else if (mode == SolverMode::Weighted) mode = SolverMode::IDAStar;
+        else mode = SolverMode::Optimal;
         clear_plan();
     }
 
     void update_animations(float dt) {
+        if (toast_timer > 0.0f) {
+            toast_timer = std::max(0.0f, toast_timer - dt);
+        }
         if (lift_anim.size() != board.board.size()) {
             lift_anim.assign(board.board.size(), 0.0f);
         }
@@ -300,6 +357,18 @@ void render_scene(int width, int height, const Font& font, const AppState& app) 
     }
 
     Dashboard::draw(width, height, font, app.to_dashboard_data());
+
+    if (app.toast_timer > 0.0f && !app.toast.empty()) {
+        Vector2 ts = MeasureTextEx(font, app.toast.c_str(), 14.0f, 0.3f);
+        Rectangle pill{static_cast<float>(play_w) * 0.5f - (ts.x + 28.0f) * 0.5f,
+                       64.0f,
+                       ts.x + 28.0f,
+                       32.0f};
+        DrawRectangleRounded(pill, 0.5f, 8, {34, 46, 64, 235});
+        DrawRectangleRoundedLinesEx(pill, 0.5f, 8, 1.2f, {104, 152, 214, 240});
+        DrawTextEx(font, app.toast.c_str(), {pill.x + 14.0f, pill.y + 8.0f},
+                   14.0f, 0.3f, {226, 236, 248, 255});
+    }
 }
 
 #ifndef __EMSCRIPTEN__
@@ -379,15 +448,28 @@ void update_and_draw_frame(void* arg) {
         if (app.auto_play && !app.ensure_solution()) app.auto_play = false;
     }
     if (IsKeyPressed(KEY_H)) app.toggle_hint();
-    if (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_U)) app.undo();
+    if (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_U) || IsKeyPressed(KEY_LEFT)) app.undo();
+    if (IsKeyPressed(KEY_Y) || IsKeyPressed(KEY_RIGHT)) app.redo();
     if (IsKeyPressed(KEY_R)) app.restart();
-    if (IsKeyPressed(KEY_N)) app.load_level(random_seed(), app.num_colors);
+    if (IsKeyPressed(KEY_N)) {
+        if (app.custom_board) app.empty_flasks = kDefaultEmpties;
+        app.load_level(random_seed(), app.num_colors);
+    }
     if (IsKeyPressed(KEY_M)) app.toggle_mode();
+    if (IsKeyPressed(KEY_B)) {
+        std::string code;
+        if (BoardCodec::encode(app.board, code)) {
+            SetClipboardText(code.c_str());
+            app.set_toast("Copied board: " + code);
+        }
+    }
     if (IsKeyPressed(KEY_C)) app.show_labels = !app.show_labels;
     if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD) || IsKeyPressed(KEY_UP)) {
+        if (app.custom_board) app.empty_flasks = kDefaultEmpties;
         if (app.num_colors < kMaxColors) app.load_level(app.seed, app.num_colors + 1);
     }
     if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT) || IsKeyPressed(KEY_DOWN)) {
+        if (app.custom_board) app.empty_flasks = kDefaultEmpties;
         if (app.num_colors > kMinColors) app.load_level(app.seed, app.num_colors - 1);
     }
 
@@ -421,14 +503,29 @@ void update_and_draw_frame(void* arg) {
 
 } // namespace
 
+#ifdef __EMSCRIPTEN__
+static std::string read_url_board_param() {
+    const char* val = emscripten_run_script_string(
+        "(function(){return new URLSearchParams(window.location.search).get('board')||'';})()");
+    return val ? std::string(val) : std::string{};
+}
+#endif
+
 int main(int argc, char** argv) {
+    std::string initial_board_code;
 #ifndef __EMSCRIPTEN__
     if (argc >= 3 && std::string(argv[1]) == "--capture") {
         return run_capture(argv[2]);
     }
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--board") {
+            initial_board_code = argv[i + 1];
+        }
+    }
 #else
     (void)argc;
     (void)argv;
+    initial_board_code = read_url_board_param();
 #endif
 
     SetConfigFlags(FLAG_MSAA_4X_HINT);
@@ -436,7 +533,15 @@ int main(int argc, char** argv) {
 
     FrameContext ctx;
     ctx.font = load_ui_font();
-    ctx.app.load_level(1u, kDefaultColors);
+    if (!initial_board_code.empty()) {
+        std::string err;
+        if (!ctx.app.load_custom_board(initial_board_code, err)) {
+            ctx.app.load_level(1u, kDefaultColors);
+            ctx.app.set_toast("Bad board code — loaded default");
+        }
+    } else {
+        ctx.app.load_level(1u, kDefaultColors);
+    }
 
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop_arg(update_and_draw_frame, &ctx, 0, 1);

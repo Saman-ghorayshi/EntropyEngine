@@ -8,14 +8,17 @@ Click flasks to pour manually, or press `SPACE` / `A` to watch A\* solve the boa
 
 ## Build and Run
 
-### Headless tests and benchmark (no GUI, no raylib)
+### Solve any board from the CLI (or run headless benchmarks)
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/entropy_bench --random --seeds 25 --colors 4,6,8,10
+./build/entropy_bench --solve "1234-2341-3412-4123--" --mode optimal
+./build/entropy_bench --random --compare-idastar --seeds 15 --colors 4,6,8,10,12
 ```
+
+Compact board codes list each flask bottom-to-top separated by `-` (`1`–`9` and `A`–`Z` for colors 1–35, empty segment for empty flasks). Pass `--board "<code>"` on desktop or `?board=<code>` in the WebAssembly URL to open a specific puzzle directly.
 
 ### Desktop visualizer (raylib 5.5)
 
@@ -33,8 +36,9 @@ raylib is fetched at tag `5.5` via CMake `FetchContent`. On Linux, install the s
 | :--- | :--- | :--- | :--- |
 | `Click` | Select / pour flask | `SPACE` | Solve once and step one AI move |
 | `A` | Toggle auto-play | `H` | Toggle next-move hint arrow |
-| `Z` / `U` | Undo last move | `R` | Restart current seed |
-| `N` | New random seed | `M` | Toggle Optimal A\* / Weighted 2x |
+| `Z` / `←` | Undo last move | `Y` / `→` | Redo move |
+| `R` | Restart current seed | `N` | New random seed |
+| `M` | Cycle Optimal A\* / Weighted 2x / IDA\* | `B` | Copy board code to clipboard |
 | `+` / `-` | Change color count (3–10) | `C` | Toggle colorblind labels |
 
 ## How It Works
@@ -50,24 +54,32 @@ raylib is fetched at tag `5.5` via CMake `FetchContent`. On Linux, install the s
 
 Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench` across 25 seeds with 2 empty flasks (`max_nodes=100000`):
 
-### Uniform random shuffles
+### Uniform random shuffles (A\* vs Weighted A\* vs IDA\*)
+
+Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench --random --compare-idastar --seeds 15 --max-nodes 100000`:
 
 | Colors | Variant | Solved | Avg Explored | Avg Generated | Avg Moves | Avg Time |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: |
-| 4 | Raw Optimal | 25/25 | 16.7 | 84.1 | 10.8 | 0.140 ms |
-| 4 | Canon+Sym Optimal | 25/25 | 14.1 | 44.7 | 10.8 | 0.083 ms |
-| 4 | Canon+Sym W=2.0 | 25/25 | 12.2 | 37.6 | 11.0 | 0.059 ms |
-| 6 | Raw Optimal | 25/25 | 65.0 | 250.0 | 17.6 | 0.468 ms |
-| 6 | Canon+Sym Optimal | 25/25 | 46.2 | 138.0 | 17.6 | 0.286 ms |
-| 6 | Canon+Sym W=2.0 | 25/25 | 19.3 | 67.4 | 18.0 | 0.129 ms |
-| 8 | Raw Optimal | 25/25 | 105.1 | 387.9 | 24.3 | 0.725 ms |
-| 8 | Canon+Sym Optimal | 25/25 | 68.2 | 185.6 | 24.3 | 0.484 ms |
-| 8 | Canon+Sym W=2.0 | 25/25 | 29.3 | 88.6 | 25.1 | 0.175 ms |
-| 10 | Raw Optimal | 25/25 | 319.2 | 831.0 | 31.2 | 2.428 ms |
-| 10 | Canon+Sym Optimal | 25/25 | 192.8 | 408.7 | 31.2 | 1.083 ms |
-| 10 | Canon+Sym W=2.0 | 25/25 | 58.8 | 142.0 | 32.6 | 0.372 ms |
+| 4 | Raw Optimal A\* | 15/15 | 15.3 | 78.7 | 10.5 | 0.081 ms |
+| 4 | Canon+Sym Optimal A\* | 15/15 | 13.6 | 43.7 | 10.5 | 0.053 ms |
+| 4 | Canon+Sym W=2.0 | 15/15 | 12.0 | 37.5 | 10.8 | 0.037 ms |
+| 4 | Canon+Sym IDA\* | 15/15 | 15.6 | 33.5 | 10.5 | 0.022 ms |
+| 6 | Canon+Sym Optimal A\* | 15/15 | 52.3 | 137.7 | 17.3 | 0.192 ms |
+| 6 | Canon+Sym W=2.0 | 15/15 | 18.9 | 66.9 | 17.7 | 0.083 ms |
+| 6 | Canon+Sym IDA\* | 15/15 | 90.5 | 162.4 | 17.3 | 0.124 ms |
+| 8 | Canon+Sym Optimal A\* | 15/15 | 70.0 | 210.7 | 24.1 | 0.392 ms |
+| 8 | Canon+Sym W=2.0 | 15/15 | 29.0 | 88.5 | 24.8 | 0.129 ms |
+| 8 | Canon+Sym IDA\* | 15/15 | 200.1 | 374.6 | 24.1 | 0.327 ms |
+| 10 | Raw Optimal A\* | 15/15 | 309.2 | 787.3 | 31.1 | 1.647 ms |
+| 10 | Canon+Sym Optimal A\* | 15/15 | 174.6 | 379.4 | 31.1 | 0.769 ms |
+| 10 | Canon+Sym W=2.0 | 15/15 | 68.1 | 155.1 | 32.5 | 0.299 ms |
+| 10 | Canon+Sym IDA\* | 15/15 | 483.1 | 752.5 | 31.1 | 0.834 ms |
+| 12 | Raw Optimal A\* | 15/15 | 772.9 | 1745.6 | 38.1 | 4.734 ms |
+| 12 | Canon+Sym Optimal A\* | 15/15 | 437.3 | 828.8 | 38.1 | 2.101 ms |
+| 12 | Canon+Sym W=2.0 | 15/15 | 126.7 | 233.0 | 39.7 | 0.579 ms |
+| 12 | Canon+Sym IDA\* | 15/15 | 2016.3 | 3023.4 | 38.1 | 4.015 ms |
 
-Because the admissible heuristic already prunes most dead ends, canonical deduplication plus symmetry pruning gives a measured **~2.0×–2.2×** speedup on 10-color random boards (while against unguided `h=0` BFS on 5 colors it cuts explored nodes **22.6×** — see [docs/benchmark-note.md](docs/benchmark-note.md)), and Weighted A\* (`w = 2.0`) drops average 10-color solve time to **0.37 ms** at roughly +1.4 moves.
+Because the admissible heuristic already prunes most dead ends, canonical deduplication plus symmetry pruning gives a measured **~2.1×–2.3×** speedup on 10–12 color random boards (while against unguided `h=0` BFS on 5 colors it cuts explored nodes **22.6×** — see [docs/benchmark-note.md](docs/benchmark-note.md)). `IDA*` beats `A*` up to 8 colors by avoiding heap overhead; past 10 colors, `A*` wins because it never re-expands earlier thresholds.
 
 Run `./build/entropy_bench --random --compare-bfs --seeds 15 --colors 3,4,5` to reproduce the `h=0` BFS comparison.
 
@@ -89,14 +101,16 @@ Run `./build/entropy_bench --random --compare-bfs --seeds 15 --colors 3,4,5` to 
 ## Layout
 
 ```text
+include/core/BoardCodec.hpp     compact hyphenated board encoder/decoder
 include/core/GameState.hpp      Flask, GameState, CanonicalKey, hash
 include/core/PhysicsEngine.hpp  bounds-checked can_pour / apply_pour / is_won
 include/core/LevelGen.hpp       seeded mt19937 invertible reverse-pour generator
-include/ai/Solver.hpp           arena A* (Optimal / Weighted), heuristic, budgets
+include/ai/Solver.hpp           arena A* / Weighted A* / IDA*, heuristic, budgets
 include/ui/Renderer.hpp         shared layout, hit-testing, glass flasks, pour anim
 include/ui/Dashboard.hpp        side rail telemetry and controls legend
-src/main.cpp                    desktop loop and --capture offscreen exporter
-src/bench_main.cpp              headless CLI benchmark runner
+src/main.cpp                    desktop/WASM loop, --board/?board=, --capture
+src/shell.html                  minimal WebAssembly shell with OpenGraph metadata
+src/bench_main.cpp              CLI solver (--solve) and benchmark runner
 tests/test_engine.cpp           engine, BFS-optimality, heuristic, and budget checks
 ```
 
