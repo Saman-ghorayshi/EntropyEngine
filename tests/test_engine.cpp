@@ -70,6 +70,31 @@ static void test_pour_stops_at_cap() {
     CHECK((int)n.board[1].colors.size() == 4);
 }
 
+static void test_pour_bounds_checks() {
+    GameState s = make_board({{1,1},{}});
+    CHECK(!PhysicsEngine::can_pour(s, -1, 0));
+    CHECK(!PhysicsEngine::can_pour(s, 0, -1));
+    CHECK(!PhysicsEngine::can_pour(s, 0, 2));
+    CHECK(!PhysicsEngine::can_pour(s, 5, 0));
+    GameState unchanged = PhysicsEngine::do_pour(s, -1, 99);
+    CHECK(unchanged == s);
+
+    GameState zero_cap = make_board({{1,1},{}});
+    zero_cap.board[1].max_cap = 0;
+    CHECK(!PhysicsEngine::can_pour(zero_cap, 0, 1));
+
+    GameState mut = s;
+    CHECK(!PhysicsEngine::apply_pour(mut, 0, 5));
+    CHECK(mut == s);
+    CHECK(PhysicsEngine::apply_pour(mut, 0, 1));
+    CHECK(mut.board[0].colors.empty());
+    CHECK(mut.board[1].colors == (std::vector<int>{1, 1}));
+
+    CHECK(!PhysicsEngine::is_won(GameState{}));
+    CHECK(PhysicsEngine::is_won(make_board({{1,1,1,1},{}})));
+    CHECK(!PhysicsEngine::is_won(s));
+}
+
 static void test_canonical_eq() {
     GameState a = make_board({{1,1},{2,2},{}});
     GameState b = make_board({{},{1,1},{2,2}});
@@ -186,6 +211,7 @@ int main() {
     test_can_pour_match_only();
     test_pour_moves_block();
     test_pour_stops_at_cap();
+    test_pour_bounds_checks();
     test_canonical_eq();
     test_canonical_neq();
     test_flask_done_rejects_zero_and_bad_cap();
