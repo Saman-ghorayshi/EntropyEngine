@@ -187,11 +187,49 @@ static void test_solver_already_won() {
 }
 
 static void test_levelgen_solvable() {
-    // generated levels must be solvable: they come from valid pours
-    // backward, so the solver should always find a path.
-    srand(42);
-    for(int i = 0; i < 5; i++) {
+    // Explicit seed must be strictly deterministic, and different seeds must differ.
+    GameState a1 = LevelGen::make_level(5, 2, 50, 42u);
+    GameState a2 = LevelGen::make_level(5, 2, 50, 42u);
+    GameState b1 = LevelGen::make_level(5, 2, 50, 43u);
+    CHECK(a1 == a2);
+    CHECK(!(a1 == b1));
+
+    // Unseeded overload must not collapse to identical boards within the same second.
+    int distinct = 1;
+    GameState first = LevelGen::make_level(4, 2, 40);
+    for (int i = 1; i < 5; i++) {
         GameState s = LevelGen::make_level(4, 2, 40);
+        if (!(s == first)) distinct++;
+    }
+    CHECK(distinct >= 2);
+
+    // Invalid dimensions must not crash / divide by zero.
+    CHECK(LevelGen::make_level(0, 0, 10, 1u).board.empty());
+    CHECK(LevelGen::make_level(3, -1, 10, 1u).board.empty());
+    CHECK(LevelGen::make_level(3, 2, 10, 1u, 0).board.empty());
+
+    // Exact inverse witness must solve every generated board, including 1 empty flask.
+    for (std::uint32_t seed = 1; seed <= 10; ++seed) {
+        for (int empties : {1, 2}) {
+            std::vector<std::pair<int, int>> witness;
+            GameState s = LevelGen::make_level(4, empties, 60, seed, 4, &witness);
+            CHECK(!PhysicsEngine::is_won(s));
+            CHECK(!witness.empty());
+            int transitions = 0;
+            for (const auto& f : s.board) transitions += f.color_transitions();
+            CHECK(transitions >= 2);
+
+            GameState replay = s;
+            for (const auto& mv : witness) {
+                CHECK(PhysicsEngine::apply_pour(replay, mv.first, mv.second));
+            }
+            CHECK(PhysicsEngine::is_won(replay));
+        }
+    }
+
+    // Solver also solves seeded 4-color 2-empty boards.
+    for (std::uint32_t seed = 100; seed < 105; ++seed) {
+        GameState s = LevelGen::make_level(4, 2, 30, seed);
         auto m = Solver::solve_astar(s);
         CHECK(m.success);
     }
