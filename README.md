@@ -67,7 +67,9 @@ Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench` across 25 seeds with
 | 10 | Canon+Sym Optimal | 25/25 | 192.8 | 408.7 | 31.2 | 1.083 ms |
 | 10 | Canon+Sym W=2.0 | 25/25 | 58.8 | 142.0 | 32.6 | 0.372 ms |
 
-Because the admissible heuristic already prunes most dead ends, canonical deduplication plus symmetry pruning gives a measured **~2.0×–2.2×** speedup on 10-color random boards (rather than an order-of-magnitude gap against unguided BFS), while Weighted A\* (`w = 2.0`) cuts average 10-color solve time to **0.37 ms** at roughly +1.4 moves.
+Because the admissible heuristic already prunes most dead ends, canonical deduplication plus symmetry pruning gives a measured **~2.0×–2.2×** speedup on 10-color random boards (while against unguided `h=0` BFS on 5 colors it cuts explored nodes **22.6×** — see [docs/benchmark-note.md](docs/benchmark-note.md)), and Weighted A\* (`w = 2.0`) drops average 10-color solve time to **0.37 ms** at roughly +1.4 moves.
+
+Run `./build/entropy_bench --random --compare-bfs --seeds 15 --colors 3,4,5` to reproduce the `h=0` BFS comparison.
 
 ### Reverse-pour generated levels
 

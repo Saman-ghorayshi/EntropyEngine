@@ -35,6 +35,7 @@ struct SolverOptions {
     double max_time_ms = 5000.0; // <= 0 disables limit
     bool canonicalize = true;
     bool prune_symmetry = true;
+    bool use_heuristic = true; // false runs uniform-cost / BFS (h = 0) baseline
 };
 
 struct AIMetrics {
@@ -207,7 +208,7 @@ private:
             return finish(SolveStatus::Unsolvable);
         }
 
-        const int h_start = admissible_heuristic(start_state);
+        const int h_start = options.use_heuristic ? admissible_heuristic(start_state) : 0;
         metrics.heuristic_start = h_start;
 
         if (PhysicsEngine::is_won(start_state)) {
@@ -309,7 +310,7 @@ private:
                         best.emplace(std::move(next_key), BestEntry{next_g, new_idx});
                     }
 
-                    const int next_h = admissible_heuristic(next_state);
+                    const int next_h = options.use_heuristic ? admissible_heuristic(next_state) : 0;
                     arena.push_back(ArenaNode{std::move(next_state), curr.node_idx, Move{i, j}, next_g});
                     superseded.push_back(0);
 

@@ -18,6 +18,7 @@ struct BenchConfig {
     int max_nodes = 100000;
     double max_time_ms = 5000.0;
     bool random_shuffle = false;
+    bool compare_bfs = false;
     std::vector<int> color_counts = {4, 6, 8, 10};
 };
 
@@ -84,7 +85,7 @@ void print_row(int colors, const char* mode, int total, const ModeStats& st) {
 }
 
 void print_usage(const char* prog) {
-    std::cout << "Usage: " << prog << " [--seeds N] [--empties E] [--max-nodes M] [--random] [--colors c1,c2,...]\n";
+    std::cout << "Usage: " << prog << " [--seeds N] [--empties E] [--max-nodes M] [--random] [--compare-bfs] [--colors c1,c2,...]\n";
 }
 
 std::vector<int> parse_color_list(const std::string& s) {
@@ -115,6 +116,8 @@ int main(int argc, char** argv) {
             cfg.max_nodes = std::max(1, std::atoi(argv[++i]));
         } else if (arg == "--random") {
             cfg.random_shuffle = true;
+        } else if (arg == "--compare-bfs") {
+            cfg.compare_bfs = true;
         } else if (arg == "--colors" && i + 1 < argc) {
             auto parsed = parse_color_list(argv[++i]);
             if (!parsed.empty()) cfg.color_counts = std::move(parsed);
@@ -136,24 +139,36 @@ int main(int argc, char** argv) {
     std::cout << "| ---: | :--- | :---: | ---: | ---: | ---: | ---: |\n";
 
     for (int colors : cfg.color_counts) {
+        ModeStats raw_bfs;
+        ModeStats canon_bfs;
         ModeStats raw_opt;
         ModeStats canon_opt;
         ModeStats canon_weighted;
 
-        const SolverOptions o_raw{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, false, false};
-        const SolverOptions o_opt{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, true, true};
-        const SolverOptions o_wt{SolverMode::Weighted, 2.0, cfg.max_nodes, cfg.max_time_ms, true, true};
+        const SolverOptions o_raw_bfs{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, false, false, false};
+        const SolverOptions o_canon_bfs{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, true, true, false};
+        const SolverOptions o_raw{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, false, false, true};
+        const SolverOptions o_opt{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, true, true, true};
+        const SolverOptions o_wt{SolverMode::Weighted, 2.0, cfg.max_nodes, cfg.max_time_ms, true, true, true};
 
         const int mix_steps = colors * 20;
         for (int seed = 1; seed <= cfg.seeds; ++seed) {
             GameState board = cfg.random_shuffle
                                   ? make_random_shuffle(colors, cfg.empties, static_cast<std::uint32_t>(seed))
                                   : LevelGen::make_level(colors, cfg.empties, mix_steps, static_cast<std::uint32_t>(seed));
+            if (cfg.compare_bfs) {
+                raw_bfs.record(Solver::solve_astar(board, o_raw_bfs));
+                canon_bfs.record(Solver::solve_astar(board, o_canon_bfs));
+            }
             raw_opt.record(Solver::solve_astar(board, o_raw));
             canon_opt.record(Solver::solve_astar(board, o_opt));
             canon_weighted.record(Solver::solve_astar(board, o_wt));
         }
 
+        if (cfg.compare_bfs) {
+            print_row(colors, "Raw BFS (h=0)", cfg.seeds, raw_bfs);
+            print_row(colors, "Canon+Sym BFS", cfg.seeds, canon_bfs);
+        }
         print_row(colors, "Raw Optimal", cfg.seeds, raw_opt);
         print_row(colors, "Canon+Sym Optimal", cfg.seeds, canon_opt);
         print_row(colors, "Canon+Sym W=2.0", cfg.seeds, canon_weighted);
