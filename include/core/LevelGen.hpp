@@ -3,8 +3,6 @@
 #include <cstdlib>
 #include <ctime>
 
-using namespace std;
-
 class LevelGen {
 public:
     static GameState make_level(int num_colors, int empty_flasks, int mix_steps) {

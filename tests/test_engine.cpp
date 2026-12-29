@@ -5,14 +5,12 @@
 #include "../include/core/LevelGen.hpp"
 #include "../include/ai/Solver.hpp"
 
-using namespace std;
-
 static int failed = 0;
 #define CHECK(cond) do { \
-    if(!(cond)) { cout << "FAIL line " << __LINE__ << ": " #cond << endl; failed++; } \
+    if(!(cond)) { std::cout << "FAIL line " << __LINE__ << ": " #cond << std::endl; failed++; } \
 } while(0)
 
-static GameState make_board(const vector<vector<int>>& flasks) {
+static GameState make_board(const std::vector<std::vector<int>>& flasks) {
     GameState s;
     for(const auto& c : flasks) {
         Flask f;
@@ -57,7 +55,7 @@ static void test_pour_moves_block() {
     GameState s = make_board({{1,1,1,1},{2,2,2,2},{}});
     GameState n = PhysicsEngine::do_pour(s, 0, 2);
     CHECK(n.board[0].colors.empty());
-    vector<int> expected = {1,1,1,1};
+    std::vector<int> expected = {1,1,1,1};
     CHECK(n.board[2].colors == expected);
     CHECK(n.board[1].colors == s.board[1].colors);
 }
@@ -79,7 +77,7 @@ static void test_canonical_eq() {
     CHECK(a == b);
     CHECK(a == c);
     CHECK(b == c);
-    hash<GameState> h;
+    std::hash<GameState> h;
     CHECK(h(a) == h(b));
     CHECK(h(a) == h(c));
 }
@@ -88,6 +86,58 @@ static void test_canonical_neq() {
     GameState a = make_board({{1,2},{},{}});
     GameState b = make_board({{2,1},{},{}});
     CHECK(!(a == b));
+}
+
+static void test_flask_done_rejects_zero_and_bad_cap() {
+    CHECK(!(Flask{{0,0,0,0}, 4}).is_done());
+    CHECK(!(Flask{{}, 0}).is_done());
+    CHECK(!(Flask{{}, -2}).is_done());
+}
+
+static void test_canonical_respects_max_cap() {
+    GameState a = make_board({{1,1},{}});
+    GameState b = make_board({{1,1},{}});
+    b.board[0].max_cap = 5;
+    CHECK(!(a == b));
+}
+
+static void test_canonical_no_char_truncation_or_sep_collision() {
+    GameState a = make_board({{1},{}});
+    GameState b = make_board({{257},{}});
+    CHECK(!(a == b));
+
+    GameState c = make_board({{0},{}});
+    GameState d = make_board({{256},{}});
+    CHECK(!(c == d));
+
+    GameState e = make_board({{1, 255},{}});
+    GameState f = make_board({{255, 1},{}});
+    CHECK(!(e == f));
+
+    // Also ensure distinct large boards don't falsely equate across max_cap > 4
+    GameState g = make_board({{1,2,3,4,5},{}});
+    g.board[0].max_cap = 5;
+    g.board[1].max_cap = 5;
+    GameState h = make_board({{1,2,3,4,261},{}});
+    h.board[0].max_cap = 5;
+    h.board[1].max_cap = 5;
+    CHECK(!(g == h));
+}
+
+static void test_canonical_many_flasks() {
+    std::vector<std::vector<int>> f1, f2;
+    for (int i = 1; i <= 18; i++) f1.push_back({i, i, i, i});
+    f2 = f1;
+    std::swap(f2[0], f2[17]);
+    f2[5] = {5, 6, 5, 6};
+    f1[5] = {5, 6, 5, 6};
+    GameState a = make_board(f1);
+    GameState b = make_board(f2);
+    CHECK(a == b);
+    CHECK(std::hash<GameState>{}(a) == std::hash<GameState>{}(b));
+    f2[5] = {6, 5, 6, 5};
+    GameState c = make_board(f2);
+    CHECK(!(a == c));
 }
 
 static void test_solver_wins_solvable() {
@@ -138,15 +188,19 @@ int main() {
     test_pour_stops_at_cap();
     test_canonical_eq();
     test_canonical_neq();
+    test_flask_done_rejects_zero_and_bad_cap();
+    test_canonical_respects_max_cap();
+    test_canonical_no_char_truncation_or_sep_collision();
+    test_canonical_many_flasks();
     test_solver_wins_solvable();
     test_solver_already_won();
     test_levelgen_solvable();
     test_solver_fast_won_small();
 
     if(failed) {
-        cout << failed << " test(s) failed\n";
+        std::cout << failed << " test(s) failed\n";
         return 1;
     }
-    cout << "all tests passed\n";
+    std::cout << "all tests passed\n";
     return 0;
 }

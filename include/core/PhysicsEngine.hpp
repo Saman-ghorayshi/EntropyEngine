@@ -1,8 +1,6 @@
 #pragma once
 #include "core/GameState.hpp"
 
-using namespace std;
-
 class PhysicsEngine {
 public:
     // checks if moving top liquid from f1 to f2 is legal

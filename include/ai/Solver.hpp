@@ -8,12 +8,10 @@
 #include <chrono>
 #include <string>
 
-using namespace std;
-
 struct Move { int from; int to; };
 
 struct AIMetrics {
-    vector<Move> path;
+    std::vector<Move> path;
     int nodes_explored = 0;
     double compute_time_ms = 0.0;
     bool success = false;
@@ -22,7 +20,7 @@ struct AIMetrics {
 
 struct AStarNode {
     GameState state;
-    vector<Move> path;
+    std::vector<Move> path;
     int g; // cost 
     int f; // g +
 
@@ -47,11 +45,11 @@ private:
 public:
     static AIMetrics solve_astar(const GameState& start_state) {
         AIMetrics metrics;
-        auto start_time = chrono::high_resolution_clock::now();
+        auto start_time = std::chrono::high_resolution_clock::now();
 
         //instead basic put priority_queue
-        priority_queue<AStarNode, vector<AStarNode>, greater<AStarNode>> pq;
-        unordered_set<GameState> visited;
+        std::priority_queue<AStarNode, std::vector<AStarNode>, std::greater<AStarNode>> pq;
+        std::unordered_set<GameState> visited;
 
         pq.push({start_state, {}, 0, get_heuristic(start_state)});
         
@@ -71,8 +69,8 @@ public:
             }
 
             if(win) {
-                auto end_time = chrono::high_resolution_clock::now();
-                metrics.compute_time_ms = chrono::duration<double, milli>(end_time - start_time).count();
+                auto end_time = std::chrono::high_resolution_clock::now();
+                metrics.compute_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
                 metrics.path = curr.path;
                 metrics.success = true;
                 return metrics;
@@ -85,7 +83,7 @@ public:
                         GameState next_s = PhysicsEngine::do_pour(curr.state, i, j);
                         
                         if(visited.find(next_s) == visited.end()) {
-                            vector<Move> new_path = curr.path;
+                            std::vector<Move> new_path = curr.path;
                             new_path.push_back({i, j});
                             int new_g = curr.g + 1;
                             int new_f = new_g + get_heuristic(next_s);
@@ -96,8 +94,8 @@ public:
             }
         }
         
-        auto end_time = chrono::high_resolution_clock::now();
-        metrics.compute_time_ms = chrono::duration<double, milli>(end_time - start_time).count();
+        auto end_time = std::chrono::high_resolution_clock::now();
+        metrics.compute_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
         return metrics;
     }
 };

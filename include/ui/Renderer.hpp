@@ -2,8 +2,6 @@
 #include "core/GameState.hpp"
 #include <raylib.h>
 
-using namespace std;
-
 class Renderer {
 public:
     static Color get_color(int id) {
