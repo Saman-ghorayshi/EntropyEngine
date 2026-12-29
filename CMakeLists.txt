@@ -14,6 +14,9 @@ set(SOURCES src/main.cpp)
 
 if(ENTROPY_BUILD_APP)
     include(FetchContent)
+    if(EMSCRIPTEN)
+        set(PLATFORM "Web" CACHE STRING "" FORCE)
+    endif()
     FetchContent_Declare(
         raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
@@ -25,6 +28,14 @@ if(ENTROPY_BUILD_APP)
     add_executable(${PROJECT_NAME} ${SOURCES})
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${PROJECT_NAME} PRIVATE raylib)
+    if(EMSCRIPTEN)
+        set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".html")
+        target_link_options(${PROJECT_NAME} PRIVATE
+            "-sALLOW_MEMORY_GROWTH=1"
+            "-sGL_ENABLE_GET_PROC_ADDRESS=1"
+            "--shell-file" "${CMAKE_SOURCE_DIR}/src/shell.html"
+        )
+    endif()
     if(MSVC)
         target_compile_options(${PROJECT_NAME} PRIVATE /W4 /WX)
     else()

@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
 namespace {
 
 constexpr int kWindowWidth = 1280;
@@ -298,6 +302,7 @@ void render_scene(int width, int height, const Font& font, const AppState& app) 
     Dashboard::draw(width, height, font, app.to_dashboard_data());
 }
 
+#ifndef __EMSCRIPTEN__
 int run_capture(const std::string& out_dir) {
     std::filesystem::create_directories(out_dir);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
@@ -348,79 +353,101 @@ int run_capture(const std::string& out_dir) {
     std::printf("Captured %d frames to %s\n", frame_idx, out_dir.c_str());
     return 0;
 }
+#endif
+
+struct FrameContext {
+    Font font{};
+    AppState app;
+};
+
+void update_and_draw_frame(void* arg) {
+    auto* ctx = static_cast<FrameContext*>(arg);
+    AppState& app = ctx->app;
+
+    const float dt = std::min(GetFrameTime(), 0.05f);
+    const int play_w = kWindowWidth - Dashboard::kPanelWidth;
+    const BoardLayout layout =
+        Renderer::compute_layout(play_w, kWindowHeight, static_cast<int>(app.board.board.size()));
+
+    const Vector2 mouse = GetMousePosition();
+    app.hovered_flask = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
+
+    if (IsKeyPressed(KEY_SPACE)) app.step_ai_move();
+    if (IsKeyPressed(KEY_A)) {
+        app.auto_play = !app.auto_play;
+        app.auto_cooldown = 0.0f;
+        if (app.auto_play && !app.ensure_solution()) app.auto_play = false;
+    }
+    if (IsKeyPressed(KEY_H)) app.toggle_hint();
+    if (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_U)) app.undo();
+    if (IsKeyPressed(KEY_R)) app.restart();
+    if (IsKeyPressed(KEY_N)) app.load_level(random_seed(), app.num_colors);
+    if (IsKeyPressed(KEY_M)) app.toggle_mode();
+    if (IsKeyPressed(KEY_C)) app.show_labels = !app.show_labels;
+    if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD) || IsKeyPressed(KEY_UP)) {
+        if (app.num_colors < kMaxColors) app.load_level(app.seed, app.num_colors + 1);
+    }
+    if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT) || IsKeyPressed(KEY_DOWN)) {
+        if (app.num_colors > kMinColors) app.load_level(app.seed, app.num_colors - 1);
+    }
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        app.finish_active_pour();
+        app.auto_play = false;
+        const int clicked = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
+        if (clicked == -1) {
+            app.selected_flask = -1;
+        } else if (app.selected_flask == -1) {
+            if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
+                app.selected_flask = clicked;
+            }
+        } else if (clicked == app.selected_flask) {
+            app.selected_flask = -1;
+        } else if (!app.start_pour(app.selected_flask, clicked, false)) {
+            if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
+                app.selected_flask = clicked;
+            } else {
+                app.selected_flask = -1;
+            }
+        }
+    }
+
+    app.update_animations(dt);
+
+    BeginDrawing();
+    render_scene(kWindowWidth, kWindowHeight, ctx->font, app);
+    EndDrawing();
+}
 
 } // namespace
 
 int main(int argc, char** argv) {
+#ifndef __EMSCRIPTEN__
     if (argc >= 3 && std::string(argv[1]) == "--capture") {
         return run_capture(argv[2]);
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(kWindowWidth, kWindowHeight, "Entropy Engine");
+
+    FrameContext ctx;
+    ctx.font = load_ui_font();
+    ctx.app.load_level(1u, kDefaultColors);
+
+#ifdef __EMSCRIPTEN__
+    emscripten_set_main_loop_arg(update_and_draw_frame, &ctx, 0, 1);
+#else
     SetTargetFPS(60);
-    Font font = load_ui_font();
-
-    AppState app;
-    app.load_level(1u, kDefaultColors);
-
     while (!WindowShouldClose()) {
-        const float dt = std::min(GetFrameTime(), 0.05f);
-        const int play_w = kWindowWidth - Dashboard::kPanelWidth;
-        const BoardLayout layout =
-            Renderer::compute_layout(play_w, kWindowHeight, static_cast<int>(app.board.board.size()));
-
-        const Vector2 mouse = GetMousePosition();
-        app.hovered_flask = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
-
-        if (IsKeyPressed(KEY_SPACE)) app.step_ai_move();
-        if (IsKeyPressed(KEY_A)) {
-            app.auto_play = !app.auto_play;
-            app.auto_cooldown = 0.0f;
-            if (app.auto_play && !app.ensure_solution()) app.auto_play = false;
-        }
-        if (IsKeyPressed(KEY_H)) app.toggle_hint();
-        if (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_U)) app.undo();
-        if (IsKeyPressed(KEY_R)) app.restart();
-        if (IsKeyPressed(KEY_N)) app.load_level(random_seed(), app.num_colors);
-        if (IsKeyPressed(KEY_M)) app.toggle_mode();
-        if (IsKeyPressed(KEY_C)) app.show_labels = !app.show_labels;
-        if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD) || IsKeyPressed(KEY_UP)) {
-            if (app.num_colors < kMaxColors) app.load_level(app.seed, app.num_colors + 1);
-        }
-        if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT) || IsKeyPressed(KEY_DOWN)) {
-            if (app.num_colors > kMinColors) app.load_level(app.seed, app.num_colors - 1);
-        }
-
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            app.finish_active_pour();
-            app.auto_play = false;
-            const int clicked = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
-            if (clicked == -1) {
-                app.selected_flask = -1;
-            } else if (app.selected_flask == -1) {
-                if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
-                    app.selected_flask = clicked;
-                }
-            } else if (clicked == app.selected_flask) {
-                app.selected_flask = -1;
-            } else if (!app.start_pour(app.selected_flask, clicked, false)) {
-                if (!app.board.board[static_cast<std::size_t>(clicked)].colors.empty()) {
-                    app.selected_flask = clicked;
-                } else {
-                    app.selected_flask = -1;
-                }
-            }
-        }
-
-        app.update_animations(dt);
-
-        BeginDrawing();
-        render_scene(kWindowWidth, kWindowHeight, font, app);
-        EndDrawing();
+        update_and_draw_frame(&ctx);
     }
+#endif
 
-    if (font.texture.id != GetFontDefault().texture.id) UnloadFont(font);
+    if (ctx.font.texture.id != GetFontDefault().texture.id) UnloadFont(ctx.font);
     CloseWindow();
     return 0;
 }

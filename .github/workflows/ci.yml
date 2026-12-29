@@ -9,7 +9,7 @@ jobs:
   linux-headless:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: configure (Release, tests + bench)
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
       - name: build
@@ -17,12 +17,12 @@ jobs:
       - name: test
         run: ctest --test-dir build --output-on-failure
       - name: benchmark smoke check
-        run: ./build/entropy_bench --seeds 5 --colors 4,6
+        run: ./build/entropy_bench --random --compare-bfs --seeds 5 --colors 4,5
 
   linux-asan-ubsan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: configure (ASan + UBSan)
         run: >
           cmake -B build-asan
@@ -39,23 +39,36 @@ jobs:
   linux-app-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: install X11 and OpenGL headers
-        run: >
-          sudo apt-get update &&
-          sudo apt-get install -y --no-install-recommends
-          libasound2-dev libx11-dev libxrandr-dev libxi-dev
-          libgl1-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev
-          libwayland-dev libxkbcommon-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libx11-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev \
+            libwayland-dev libxkbcommon-dev
       - name: configure
         run: cmake -B build-app -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=ON -DENTROPY_BUILD_BENCH=OFF -DENTROPY_BUILD_TESTS=OFF
       - name: build GUI binary
         run: cmake --build build-app --target EntropyEngine -- -j
 
+  web-wasm-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          cache: true
+      - name: configure (Emscripten WebAssembly)
+        run: emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=ON -DENTROPY_BUILD_BENCH=OFF -DENTROPY_BUILD_TESTS=OFF
+      - name: build
+        run: cmake --build build-wasm --target EntropyEngine -- -j
+
   windows-headless:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: configure
         run: cmake -B build -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
       - name: build

@@ -1,0 +1,37 @@
+name: Deploy Web Demo (GitHub Pages)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          cache: true
+      - name: configure (Emscripten WebAssembly)
+        run: emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=ON -DENTROPY_BUILD_BENCH=OFF -DENTROPY_BUILD_TESTS=OFF
+      - name: build
+        run: cmake --build build-wasm --target EntropyEngine -- -j
+      - name: stage Pages artifact
+        run: |
+          mkdir -p public
+          cp build-wasm/EntropyEngine.html public/index.html
+          cp build-wasm/EntropyEngine.js public/
+          cp build-wasm/EntropyEngine.wasm public/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4
