@@ -1,6 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <unordered_set>
+#include "../include/ai/BitboardSolver.hpp"
 #include "../include/core/BoardCodec.hpp"
 #include "../include/core/GameState.hpp"
 #include "../include/core/PhysicsEngine.hpp"
@@ -412,6 +413,57 @@ static void test_board_codec_and_idastar() {
     CHECK(!lim.success && lim.status == SolveStatus::LimitReached);
 }
 
+static void test_bitboard_solver_parity() {
+    CHECK(BitboardSolver::can_pack(make_board({{1, 2, 15, 1}, {}, {}})));
+    GameState cap5 = make_board({{1, 1}, {}});
+    cap5.board[0].max_cap = 5;
+    CHECK(!BitboardSolver::can_pack(cap5));
+    CHECK(!BitboardSolver::can_pack(make_board({{16}, {}})));
+
+    // Exact optimal parity against Solver::solve_astar across 30 seeded 3- and 6-color boards.
+    for (std::uint32_t seed = 1; seed <= 30; ++seed) {
+        GameState s = LevelGen::make_level(3, 2, 25, seed);
+        auto ma = Solver::solve_astar(s);
+        auto mb = BitboardSolver::solve(s);
+        CHECK(ma.success && mb.success);
+        CHECK(ma.path.size() == mb.path.size());
+        CHECK(ma.heuristic_start == mb.heuristic_start);
+        GameState replay = s;
+        for (const auto& mv : mb.path) CHECK(PhysicsEngine::apply_pour(replay, mv.from, mv.to));
+        CHECK(PhysicsEngine::is_won(replay));
+    }
+
+    for (std::uint32_t seed = 1; seed <= 10; ++seed) {
+        GameState s = LevelGen::make_level(6, 2, 120, seed);
+        auto ma = Solver::solve_astar(s);
+        auto mb = BitboardSolver::solve(s);
+        CHECK(ma.success && mb.success);
+        CHECK(ma.path.size() == mb.path.size());
+        GameState replay = s;
+        for (const auto& mv : mb.path) CHECK(PhysicsEngine::apply_pour(replay, mv.from, mv.to));
+        CHECK(PhysicsEngine::is_won(replay));
+    }
+
+    // Deadlocked / unsolvable + budget limit + weighted mode.
+    auto stuck = BitboardSolver::solve(make_board({{1, 2, 1}, {2, 1, 2}}));
+    CHECK(!stuck.success && stuck.status == SolveStatus::Unsolvable);
+
+    SolverOptions tiny;
+    tiny.max_nodes = 1;
+    auto lim = BitboardSolver::solve(LevelGen::make_level(6, 2, 80, 3u), tiny);
+    CHECK(!lim.success && lim.status == SolveStatus::LimitReached);
+
+    SolverOptions wopts;
+    wopts.mode = SolverMode::Weighted;
+    wopts.weight = 2.0;
+    GameState w_start = LevelGen::make_level(8, 2, 160, 5u);
+    auto mw = BitboardSolver::solve(w_start, wopts);
+    CHECK(mw.success);
+    GameState w_replay = w_start;
+    for (const auto& mv : mw.path) CHECK(PhysicsEngine::apply_pour(w_replay, mv.from, mv.to));
+    CHECK(PhysicsEngine::is_won(w_replay));
+}
+
 int main() {
     test_flask_done();
     test_can_pour_basic();
@@ -433,6 +485,7 @@ int main() {
     test_solver_unsolvable_and_budgets();
     test_solver_canonical_reduces_nodes();
     test_board_codec_and_idastar();
+    test_bitboard_solver_parity();
 
     if(failed) {
         std::cout << failed << " test(s) failed\n";

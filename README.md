@@ -4,7 +4,9 @@ A C++20 water-sort puzzle solver and visualizer using optimal A\* with canonical
 
 ![Entropy Engine solving a 6-color water-sort board](assets/demo.gif)
 
-Click flasks to pour manually, or press `SPACE` / `A` to watch A\* solve the board while showing nodes explored, nodes generated, solve time, and remaining queued moves.
+Click flasks to pour manually (with live move grading — `Optimal`, `Inaccuracy`, `Mistake`, or `Dead End`), press `E` to edit or paste any puzzle, or press `SPACE` / `A` to watch the packed `BitboardSolver` solve it.
+
+![Entropy Engine interactive board editor](assets/editor.png)
 
 ## Build and Run
 
@@ -14,7 +16,8 @@ Click flasks to pour manually, or press `SPACE` / `A` to watch A\* solve the boa
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DENTROPY_BUILD_APP=OFF -DENTROPY_BUILD_BENCH=ON -DENTROPY_BUILD_TESTS=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/entropy_bench --solve "1234-2341-3412-4123--" --mode optimal
+./build/entropy_bench --solve "1234-2341-3412-4123--" --mode optimal --json
+./build/entropy_bench --random --compare-bitboard --seeds 20 --colors 6,8,10,12,14
 ./build/entropy_bench --random --compare-idastar --seeds 15 --colors 4,6,8,10,12
 ```
 
@@ -39,7 +42,8 @@ raylib is fetched at tag `5.5` via CMake `FetchContent`. On Linux, install the s
 | `Z` / `←` | Undo last move | `Y` / `→` | Redo move |
 | `R` | Restart current seed | `N` | New random seed |
 | `M` | Cycle Optimal A\* / Weighted 2x / IDA\* | `B` | Copy board code to clipboard |
-| `+` / `-` | Change color count (3–10) | `C` | Toggle colorblind labels |
+| `E` | Toggle interactive board editor (`Paste`, `+`/`-` tube, `1`–`9` color) | `C` | Toggle colorblind labels |
+| `+` / `-` | Change color count (3–10) | | |
 
 ## How It Works
 
@@ -48,11 +52,36 @@ raylib is fetched at tag `5.5` via CMake `FetchContent`. On Linux, install the s
 - **Admissible heuristic (`include/ai/Solver.hpp`).**
   `h(s) = color_transitions(s) + sum_c max(0, bottom_flasks(c) - ceil(total_c / max_cap))`.
   Every legal pour clears at most one adjacent color boundary or reduces an extra bottom block of color `c` by one, never both (pouring a non-bottom block into an empty flask increases `bottom_flasks` by 1 while removing 1 transition). That makes `h` admissible and consistent, so `Optimal` A\* finds shortest solutions.
-- **Flat arena search (`include/ai/Solver.hpp`).** Queue entries store only `(f, h, g, node_idx)` instead of copying full move vectors. A `best_g` map with per-node `superseded` flags lets Weighted A\* (`w = 2.0`) re-open cheaper paths safely, skips pouring mono-color flasks into empty flasks and duplicate empty targets, and enforces `max_nodes` / `max_time_ms` budgets so hard or unsolvable boards return `LimitReached` or `Unsolvable`.
+- **Packed bitboard engine (`include/ai/BitboardSolver.hpp`).** Standard boards (up to 16 flasks, 4 layers, colors 1–15) pack each flask into 16 bits (`uint16_t`, 4 nibbles) — **32 bytes per board** — and track `best_g` in a flat linear-probing hash table (256-slot initial table) instead of `std::unordered_map`, avoiding per-node heap allocations. Boards outside those bounds fall back transparently to `Solver::solve_astar`.
+- **Live move grading and editor (`src/main.cpp`).** Every manual pour runs a 60 ms `BitboardSolver` check before and after the move to grade it (`Optimal`, `Inaccuracy`, `Mistake`, or `Dead End`) and update the evaluation bar on the left rail. Press `E` to build custom boards, paste a board code from the clipboard, and check color balance and solvability live.
 
 ## Benchmarks
 
 Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench` across 25 seeds with 2 empty flasks (`max_nodes=100000`):
+
+### Packed bitboard A\* vs `std::vector<Flask>` A\* (6–14 colors)
+
+Measured in Release (`g++ 12.2`, `-O3`) via `entropy_bench --random --compare-bitboard --seeds 20 --max-nodes 100000`:
+
+| Colors | Variant | Solved | Avg Explored | Avg Generated | Avg Moves | Avg Time | Gen NPS |
+| ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | Vector A\* Optimal | 20/20 | 49.6 | 144.2 | 17.4 | 0.230 ms | 0.63M/s |
+| 6 | Bitboard A\* Opt | 20/20 | 49.6 | 144.2 | 17.4 | 0.087 ms | 1.67M/s |
+| 6 | Bitboard W=2.0 | 20/20 | 19.1 | 67.1 | 17.8 | 0.024 ms | 2.74M/s |
+| 8 | Vector A\* Optimal | 20/20 | 60.1 | 179.8 | 24.1 | 0.289 ms | 0.62M/s |
+| 8 | Bitboard A\* Opt | 20/20 | 60.1 | 179.8 | 24.1 | 0.143 ms | 1.26M/s |
+| 8 | Bitboard W=2.0 | 20/20 | 29.1 | 88.3 | 24.9 | 0.046 ms | 1.92M/s |
+| 10 | Vector A\* Optimal | 20/20 | 184.3 | 385.6 | 31.1 | 0.938 ms | 0.41M/s |
+| 10 | Bitboard A\* Opt | 20/20 | 184.3 | 385.6 | 31.1 | 0.413 ms | 0.93M/s |
+| 10 | Bitboard W=2.0 | 20/20 | 61.6 | 145.4 | 32.5 | 0.124 ms | 1.17M/s |
+| 12 | Vector A\* Optimal | 20/20 | 475.2 | 899.0 | 38.0 | 2.646 ms | 0.34M/s |
+| 12 | Bitboard A\* Opt | 20/20 | 475.2 | 899.0 | 38.0 | 1.196 ms | 0.75M/s |
+| 12 | Bitboard W=2.0 | 20/20 | 126.7 | 232.2 | 39.7 | 0.302 ms | 0.77M/s |
+| 14 | Vector A\* Optimal | 20/20 | 1562.2 | 2711.3 | 45.2 | 11.551 ms | 0.23M/s |
+| 14 | Bitboard A\* Opt | 20/20 | 1562.2 | 2711.3 | 45.2 | 5.307 ms | 0.51M/s |
+| 14 | Bitboard W=2.0 | 20/20 | 710.5 | 840.9 | 47.6 | 1.901 ms | 0.44M/s |
+
+Bit-packing plus linear probing produces identical node counts and optimal path lengths while cutting solve time by **2.1×–2.6×** (solving random 14-color puzzles optimally in **5.31 ms** avg, and Weighted `w = 2.0` in **1.90 ms**).
 
 ### Uniform random shuffles (A\* vs Weighted A\* vs IDA\*)
 
@@ -105,7 +134,8 @@ include/core/BoardCodec.hpp     compact hyphenated board encoder/decoder
 include/core/GameState.hpp      Flask, GameState, CanonicalKey, hash
 include/core/PhysicsEngine.hpp  bounds-checked can_pour / apply_pour / is_won
 include/core/LevelGen.hpp       seeded mt19937 invertible reverse-pour generator
-include/ai/Solver.hpp           arena A* / Weighted A* / IDA*, heuristic, budgets
+include/ai/BitboardSolver.hpp   32-byte packed bitboard A* + flat linear-probing table
+include/ai/Solver.hpp           generic arena A* / Weighted A* / IDA*, heuristic, budgets
 include/ui/Renderer.hpp         shared layout, hit-testing, glass flasks, pour anim
 include/ui/Dashboard.hpp        side rail telemetry and controls legend
 src/main.cpp                    desktop/WASM loop, --board/?board=, --capture

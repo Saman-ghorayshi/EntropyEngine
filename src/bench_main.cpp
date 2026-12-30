@@ -1,3 +1,4 @@
+#include "ai/BitboardSolver.hpp"
 #include "ai/Solver.hpp"
 #include "core/BoardCodec.hpp"
 #include "core/GameState.hpp"
@@ -21,6 +22,8 @@ struct BenchConfig {
     bool random_shuffle = false;
     bool compare_bfs = false;
     bool compare_idastar = false;
+    bool compare_bitboard = false;
+    bool json_output = false;
     std::string solve_board;
     SolverMode solve_mode = SolverMode::Optimal;
     std::vector<int> color_counts = {4, 6, 8, 10};
@@ -77,21 +80,23 @@ struct ModeStats {
     double avg_generated() const { return solved ? total_generated / solved : 0.0; }
     double avg_len() const { return solved ? total_len / solved : 0.0; }
     double avg_ms() const { return solved ? total_ms / solved : 0.0; }
+    double gen_nps() const { return total_ms > 0.0 ? (total_generated * 1000.0) / total_ms : 0.0; }
 };
 
 void print_row(int colors, const char* mode, int total, const ModeStats& st) {
-    std::printf("| %d | %-18s | %2d/%-2d | %8.1f | %9.1f | %5.1f | %7.3f ms |\n",
+    std::printf("| %2d | %-18s | %2d/%-2d | %8.1f | %9.1f | %5.1f | %7.3f ms | %7.2fM/s |\n",
                 colors, mode, st.solved, total,
                 st.avg_explored(), st.avg_generated(),
-                st.avg_len(), st.avg_ms());
+                st.avg_len(), st.avg_ms(),
+                st.gen_nps() / 1e6);
 }
 
 void print_usage(const char* prog) {
     std::cout << "Usage: " << prog
-              << " [--solve BOARD] [--mode optimal|weighted|idastar]\n"
+              << " [--solve BOARD] [--mode optimal|weighted|idastar] [--json]\n"
               << "       " << prog
               << " [--seeds N] [--empties E] [--max-nodes M] [--random]"
-              << " [--compare-bfs] [--compare-idastar] [--colors c1,c2,...]\n";
+              << " [--compare-bfs] [--compare-idastar] [--compare-bitboard] [--colors c1,c2,...]\n";
 }
 
 std::vector<int> parse_color_list(const std::string& s) {
@@ -134,7 +139,22 @@ int run_single_solve(const BenchConfig& cfg) {
     opts.prune_symmetry = true;
     opts.use_heuristic = true;
 
-    const AIMetrics m = Solver::solve_astar(board, opts);
+    const AIMetrics m = BitboardSolver::solve(board, opts);
+    if (cfg.json_output) {
+        const char* status_s = (m.status == SolveStatus::Solved)
+                                   ? "solved"
+                                   : (m.status == SolveStatus::LimitReached ? "limit_reached" : "unsolvable");
+        std::printf("{\"status\":\"%s\",\"mode\":\"%s\",\"moves\":%zu,\"nodes_explored\":%d,"
+                    "\"nodes_generated\":%d,\"time_ms\":%.4f,\"path\":[",
+                    status_s, mode_name(cfg.solve_mode), m.path.size(),
+                    m.nodes_explored, m.nodes_generated, m.compute_time_ms);
+        for (std::size_t i = 0; i < m.path.size(); ++i) {
+            if (i > 0) std::printf(",");
+            std::printf("{\"from\":%d,\"to\":%d}", m.path[i].from + 1, m.path[i].to + 1);
+        }
+        std::printf("]}\n");
+        return m.success ? 0 : 1;
+    }
     if (m.status == SolveStatus::Unsolvable) {
         std::cout << "UNSOLVABLE (" << m.nodes_explored << " explored, "
                   << m.compute_time_ms << " ms)\n";
@@ -174,6 +194,10 @@ int main(int argc, char** argv) {
             cfg.compare_bfs = true;
         } else if (arg == "--compare-idastar") {
             cfg.compare_idastar = true;
+        } else if (arg == "--compare-bitboard") {
+            cfg.compare_bitboard = true;
+        } else if (arg == "--json") {
+            cfg.json_output = true;
         } else if (arg == "--solve" && i + 1 < argc) {
             cfg.solve_board = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
@@ -206,15 +230,17 @@ int main(int argc, char** argv) {
               << (cfg.random_shuffle ? "uniform random shuffles" : "reverse-pour levels")
               << ", " << cfg.seeds << " seeds, "
               << cfg.empties << " empty flasks, max_nodes=" << cfg.max_nodes << ")\n\n";
-    std::cout << "| Colors | Variant | Solved | Avg Exp | Avg Gen | Len | Avg Time |\n";
-    std::cout << "| ---: | :--- | :---: | ---: | ---: | ---: | ---: |\n";
+    std::cout << "| Colors | Variant | Solved | Avg Exp | Avg Gen | Len | Avg Time | Gen NPS |\n";
+    std::cout << "| ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: |\n";
 
     for (int colors : cfg.color_counts) {
         ModeStats raw_bfs;
         ModeStats canon_bfs;
         ModeStats raw_opt;
         ModeStats canon_opt;
+        ModeStats bitboard_opt;
         ModeStats canon_weighted;
+        ModeStats bitboard_wt;
         ModeStats canon_idastar;
 
         const SolverOptions o_raw_bfs{SolverMode::Optimal, 1.0, cfg.max_nodes, cfg.max_time_ms, false, false, false};
@@ -233,9 +259,16 @@ int main(int argc, char** argv) {
                 raw_bfs.record(Solver::solve_astar(board, o_raw_bfs));
                 canon_bfs.record(Solver::solve_astar(board, o_canon_bfs));
             }
-            raw_opt.record(Solver::solve_astar(board, o_raw));
+            if (!cfg.compare_bitboard) {
+                raw_opt.record(Solver::solve_astar(board, o_raw));
+            }
             canon_opt.record(Solver::solve_astar(board, o_opt));
-            canon_weighted.record(Solver::solve_astar(board, o_wt));
+            if (cfg.compare_bitboard) {
+                bitboard_opt.record(BitboardSolver::solve(board, o_opt));
+                bitboard_wt.record(BitboardSolver::solve(board, o_wt));
+            } else {
+                canon_weighted.record(Solver::solve_astar(board, o_wt));
+            }
             if (cfg.compare_idastar) {
                 canon_idastar.record(Solver::solve_astar(board, o_ida));
             }
@@ -245,9 +278,15 @@ int main(int argc, char** argv) {
             print_row(colors, "Raw BFS (h=0)", cfg.seeds, raw_bfs);
             print_row(colors, "Canon+Sym BFS", cfg.seeds, canon_bfs);
         }
-        print_row(colors, "Raw Optimal", cfg.seeds, raw_opt);
-        print_row(colors, "Canon+Sym Optimal", cfg.seeds, canon_opt);
-        print_row(colors, "Canon+Sym W=2.0", cfg.seeds, canon_weighted);
+        if (cfg.compare_bitboard) {
+            print_row(colors, "Vector A* Optimal", cfg.seeds, canon_opt);
+            print_row(colors, "Bitboard A* Opt", cfg.seeds, bitboard_opt);
+            print_row(colors, "Bitboard W=2.0", cfg.seeds, bitboard_wt);
+        } else {
+            print_row(colors, "Raw Optimal", cfg.seeds, raw_opt);
+            print_row(colors, "Canon+Sym Optimal", cfg.seeds, canon_opt);
+            print_row(colors, "Canon+Sym W=2.0", cfg.seeds, canon_weighted);
+        }
         if (cfg.compare_idastar) {
             print_row(colors, "Canon+Sym IDA*", cfg.seeds, canon_idastar);
         }

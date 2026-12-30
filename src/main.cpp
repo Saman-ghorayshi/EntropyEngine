@@ -1,3 +1,4 @@
+#include "ai/BitboardSolver.hpp"
 #include "ai/Solver.hpp"
 #include "core/BoardCodec.hpp"
 #include "core/GameState.hpp"
@@ -6,6 +7,7 @@
 #include "ui/Dashboard.hpp"
 #include "ui/Renderer.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -80,6 +82,18 @@ struct AppState {
     bool show_hint = false;
     bool auto_play = false;
     bool show_labels = false;
+    bool edit_mode = false;
+    int editor_color = 1;
+    std::string editor_status;
+    bool editor_ok = true;
+
+    bool has_eval = false;
+    MoveGrade last_grade = MoveGrade::None;
+    int eval_delta = 0;
+    int eval_remaining = 0;
+    int eval_start_opt = 0;
+    float eval_bar_anim = 0.0f;
+
     float auto_cooldown = 0.0f;
 
     void clear_plan() {
@@ -89,6 +103,94 @@ struct AppState {
         cached_idx = 0;
         show_hint = false;
         auto_play = false;
+    }
+
+    void clear_eval() {
+        has_eval = false;
+        last_grade = MoveGrade::None;
+        eval_delta = 0;
+        eval_remaining = 0;
+    }
+
+    void refresh_eval_baseline() {
+        if (PhysicsEngine::is_won(board)) {
+            eval_start_opt = 0;
+            eval_remaining = 0;
+            eval_bar_anim = 1.0f;
+            return;
+        }
+        SolverOptions opts;
+        opts.mode = SolverMode::Optimal;
+        opts.max_nodes = 25000;
+        opts.max_time_ms = 60.0;
+        auto m = BitboardSolver::solve(board, opts);
+        if (m.status == SolveStatus::Solved) {
+            eval_start_opt = std::max(1, static_cast<int>(m.path.size()));
+            eval_remaining = static_cast<int>(m.path.size());
+        } else {
+            eval_start_opt = 0;
+            eval_remaining = 0;
+        }
+        eval_bar_anim = 0.0f;
+    }
+
+    void validate_editor_board() {
+        std::array<int, 16> counts{};
+        bool invalid = false;
+        int empties = 0;
+        int max_color = 0;
+        for (const Flask& f : board.board) {
+            if (f.colors.empty()) ++empties;
+            for (int c : f.colors) {
+                if (c >= 1 && c <= 15) {
+                    ++counts[static_cast<std::size_t>(c)];
+                    if (c > max_color) max_color = c;
+                } else {
+                    invalid = true;
+                }
+            }
+        }
+        num_colors = std::max(1, max_color);
+        empty_flasks = empties;
+
+        if (invalid) {
+            editor_ok = false;
+            editor_status = "Invalid color slot";
+            return;
+        }
+        if (max_color == 0) {
+            editor_ok = false;
+            editor_status = "Board is empty";
+            return;
+        }
+        for (int c = 1; c <= max_color; ++c) {
+            int cnt = counts[static_cast<std::size_t>(c)];
+            if (cnt > 0 && cnt != 4) {
+                editor_ok = false;
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "Color %d has %d/4 units", c, cnt);
+                editor_status = msg;
+                return;
+            }
+        }
+
+        SolverOptions opts;
+        opts.mode = SolverMode::Optimal;
+        opts.max_nodes = 40000;
+        opts.max_time_ms = 80.0;
+        auto m = BitboardSolver::solve(board, opts);
+        if (m.status == SolveStatus::Solved) {
+            editor_ok = true;
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "Solvable in %zu moves", m.path.size());
+            editor_status = msg;
+        } else if (m.status == SolveStatus::Unsolvable) {
+            editor_ok = false;
+            editor_status = "Unsolvable layout";
+        } else {
+            editor_ok = true;
+            editor_status = "Balanced (deep search)";
+        }
     }
 
     void finish_active_pour() {
@@ -114,6 +216,8 @@ struct AppState {
         selected_flask = -1;
         lift_anim.assign(board.board.size(), 0.0f);
         clear_plan();
+        clear_eval();
+        refresh_eval_baseline();
     }
 
     bool load_custom_board(const std::string& code, std::string& out_err) {
@@ -140,6 +244,8 @@ struct AppState {
         selected_flask = -1;
         lift_anim.assign(board.board.size(), 0.0f);
         clear_plan();
+        clear_eval();
+        refresh_eval_baseline();
         return true;
     }
 
@@ -150,6 +256,8 @@ struct AppState {
         redo_stack.clear();
         selected_flask = -1;
         clear_plan();
+        clear_eval();
+        refresh_eval_baseline();
     }
 
     void undo() {
@@ -160,6 +268,12 @@ struct AppState {
         history.pop_back();
         selected_flask = -1;
         clear_plan();
+        clear_eval();
+        if (eval_start_opt > 0) {
+            SolverOptions opts{SolverMode::Optimal, 1.0, 25000, 60.0, true, true, true};
+            auto m = BitboardSolver::solve(board, opts);
+            if (m.status == SolveStatus::Solved) eval_remaining = static_cast<int>(m.path.size());
+        }
     }
 
     void redo() {
@@ -170,6 +284,12 @@ struct AppState {
         redo_stack.pop_back();
         selected_flask = -1;
         clear_plan();
+        clear_eval();
+        if (eval_start_opt > 0) {
+            SolverOptions opts{SolverMode::Optimal, 1.0, 25000, 60.0, true, true, true};
+            auto m = BitboardSolver::solve(board, opts);
+            if (m.status == SolveStatus::Solved) eval_remaining = static_cast<int>(m.path.size());
+        }
     }
 
     bool start_pour(int from, int to, bool from_ai) {
@@ -199,6 +319,35 @@ struct AppState {
 
         if (!from_ai) {
             clear_plan();
+            SolverOptions eopts{SolverMode::Optimal, 1.0, 25000, 60.0, true, true, true};
+            auto m_pre = BitboardSolver::solve(pour.pre_state, eopts);
+            auto m_post = BitboardSolver::solve(pour.post_state, eopts);
+            if (m_post.status == SolveStatus::Unsolvable) {
+                has_eval = true;
+                last_grade = MoveGrade::DeadEnd;
+                eval_delta = 0;
+            } else if (m_pre.status == SolveStatus::Solved && m_post.status == SolveStatus::Solved) {
+                int pre_len = static_cast<int>(m_pre.path.size());
+                int post_len = static_cast<int>(m_post.path.size());
+                int delta = post_len - (pre_len - 1);
+                has_eval = true;
+                eval_delta = std::max(0, delta);
+                eval_remaining = post_len;
+                if (delta <= 0) last_grade = MoveGrade::Optimal;
+                else if (delta == 1) last_grade = MoveGrade::Inaccuracy;
+                else last_grade = MoveGrade::Mistake;
+            } else {
+                clear_eval();
+            }
+        } else {
+            if (cached_idx < cached_path.size()) {
+                eval_remaining = static_cast<int>(cached_path.size() - cached_idx - 1);
+            }
+            if (PhysicsEngine::is_won(pour.post_state)) {
+                eval_remaining = 0;
+            }
+            has_eval = false;
+            last_grade = MoveGrade::None;
         }
         return true;
     }
@@ -215,10 +364,14 @@ struct AppState {
         opts.canonicalize = true;
         opts.prune_symmetry = true;
 
-        latest_metrics = Solver::solve_astar(board, opts);
+        latest_metrics = BitboardSolver::solve(board, opts);
         has_metrics = true;
         cached_path = latest_metrics.path;
         cached_idx = 0;
+        if (latest_metrics.status == SolveStatus::Solved) {
+            eval_remaining = static_cast<int>(cached_path.size());
+            if (eval_start_opt == 0) eval_start_opt = std::max(1, eval_remaining);
+        }
         return latest_metrics.status == SolveStatus::Solved && !cached_path.empty();
     }
 
@@ -267,6 +420,16 @@ struct AppState {
         if (toast_timer > 0.0f) {
             toast_timer = std::max(0.0f, toast_timer - dt);
         }
+        float target_bar = 0.0f;
+        if (PhysicsEngine::is_won(board)) {
+            target_bar = 1.0f;
+        } else if (last_grade == MoveGrade::DeadEnd) {
+            target_bar = 0.02f;
+        } else if (eval_start_opt > 0) {
+            target_bar = std::clamp(1.0f - static_cast<float>(eval_remaining) / static_cast<float>(eval_start_opt),
+                                    0.05f, 0.98f);
+        }
+        eval_bar_anim += (target_bar - eval_bar_anim) * std::min(1.0f, dt * 8.0f);
         if (lift_anim.size() != board.board.size()) {
             lift_anim.assign(board.board.size(), 0.0f);
         }
@@ -305,8 +468,15 @@ struct AppState {
                                    : 0;
         d.auto_play = auto_play;
         d.show_labels = show_labels;
+        d.edit_mode = edit_mode;
         d.won = PhysicsEngine::is_won(board);
         d.has_metrics = has_metrics;
+        d.has_eval = has_eval;
+        d.eval_remaining = eval_remaining;
+        d.eval_delta = eval_delta;
+        d.last_grade = last_grade;
+        d.editor_status = editor_status;
+        d.editor_ok = editor_ok;
         d.mode = mode;
         d.metrics = latest_metrics;
         return d;
@@ -318,30 +488,115 @@ struct AppState {
     }
 };
 
+struct EditorButtons {
+    std::array<Rectangle, 12> swatches{};
+    Rectangle add_tube{};
+    Rectangle rem_tube{};
+    Rectangle paste_btn{};
+    Rectangle clear_btn{};
+    Rectangle done_btn{};
+};
+
+EditorButtons compute_editor_buttons(int play_w, int height) {
+    EditorButtons b;
+    const float tray_y = static_cast<float>(height) - 96.0f;
+    const float swatch_sz = 30.0f;
+    const float gap = 8.0f;
+    const float total_sw_w = 12.0f * swatch_sz + 11.0f * gap;
+    const float btn_gap = 8.0f;
+    const float btns_w = 64.0f + 64.0f + 66.0f + 64.0f + 66.0f + 4.0f * btn_gap;
+    const float start_x = (static_cast<float>(play_w) - (total_sw_w + 26.0f + btns_w)) * 0.5f;
+
+    for (int i = 0; i < 12; ++i) {
+        b.swatches[static_cast<std::size_t>(i)] = {
+            start_x + static_cast<float>(i) * (swatch_sz + gap), tray_y, swatch_sz, swatch_sz};
+    }
+
+    float bx = start_x + total_sw_w + 26.0f;
+    b.add_tube = {bx, tray_y, 64.0f, swatch_sz}; bx += 64.0f + btn_gap;
+    b.rem_tube = {bx, tray_y, 64.0f, swatch_sz}; bx += 64.0f + btn_gap;
+    b.paste_btn = {bx, tray_y, 66.0f, swatch_sz}; bx += 66.0f + btn_gap;
+    b.clear_btn = {bx, tray_y, 64.0f, swatch_sz}; bx += 64.0f + btn_gap;
+    b.done_btn = {bx, tray_y, 66.0f, swatch_sz};
+    return b;
+}
+
+void draw_editor_button(const Font& font, Rectangle r, const char* label, Color bg, Color fg) {
+    DrawRectangleRounded(r, 0.35f, 8, bg);
+    Vector2 ts = MeasureTextEx(font, label, 13.0f, 0.3f);
+    DrawTextEx(font, label, {r.x + (r.width - ts.x) * 0.5f, r.y + (r.height - ts.y) * 0.5f},
+               13.0f, 0.3f, fg);
+}
+
 void render_scene(int width, int height, const Font& font, const AppState& app) {
     ClearBackground({17, 21, 28, 255});
 
     const int play_w = width - Dashboard::kPanelWidth;
     const BoardLayout layout = Renderer::compute_layout(play_w, height, static_cast<int>(app.board.board.size()));
 
-    // Subtle top header bar in play area.
-    DrawTextEx(font, "Click a flask to pour, or press SPACE to watch A* solve.",
-               {32.0f, 28.0f}, 16.0f, 0.3f, {158, 172, 192, 255});
+    const char* headline = app.edit_mode
+                               ? "EDIT MODE  |  Left-click add layer, right-click pop, E to play."
+                               : "Click a flask to pour, or press SPACE to watch A* solve.";
+    DrawTextEx(font, headline, {40.0f, 28.0f}, 16.0f, 0.3f, {158, 172, 192, 255});
 
-    const bool won = PhysicsEngine::is_won(app.board);
+    if (!app.edit_mode && (app.eval_start_opt > 0 || PhysicsEngine::is_won(app.board))) {
+        const float bar_x = 18.0f;
+        const float bar_y = 148.0f;
+        const float bar_w = 10.0f;
+        const float bar_h = static_cast<float>(height) - 296.0f;
+        DrawRectangleRounded({bar_x, bar_y, bar_w, bar_h}, 0.8f, 6, {34, 42, 56, 255});
+        const float frac = std::clamp(app.eval_bar_anim, 0.02f, 1.0f);
+        const float fill_h = bar_h * frac;
+        Color fill_col{82, 186, 134, 255};
+        if (app.last_grade == MoveGrade::DeadEnd) fill_col = {235, 87, 87, 255};
+        else if (app.last_grade == MoveGrade::Mistake) fill_col = {245, 139, 66, 255};
+        else if (app.last_grade == MoveGrade::Inaccuracy) fill_col = {244, 196, 78, 255};
+        DrawRectangleRounded({bar_x, bar_y + (bar_h - fill_h), bar_w, fill_h}, 0.8f, 6, fill_col);
+    }
+
+    const bool won = !app.edit_mode && PhysicsEngine::is_won(app.board);
     Renderer::draw_board(app.board,
                          layout,
                          font,
-                         app.selected_flask,
+                         app.edit_mode ? -1 : app.selected_flask,
                          app.hovered_flask,
                          app.lift_anim,
                          app.pour,
-                         app.show_labels,
-                         app.show_hint,
+                         app.show_labels || app.edit_mode,
+                         !app.edit_mode && app.show_hint,
                          app.current_hint(),
                          won);
 
-    if (won && !app.pour.active) {
+    if (app.edit_mode) {
+        const EditorButtons btns = compute_editor_buttons(play_w, height);
+        const float panel_pad = 14.0f;
+        Rectangle tray{btns.swatches[0].x - panel_pad,
+                       btns.swatches[0].y - panel_pad,
+                       (btns.done_btn.x + btns.done_btn.width) - btns.swatches[0].x + panel_pad * 2.0f,
+                       btns.swatches[0].height + panel_pad * 2.0f};
+        DrawRectangleRounded(tray, 0.3f, 10, {24, 30, 42, 240});
+        DrawRectangleRoundedLinesEx(tray, 0.3f, 10, 1.2f, {48, 60, 80, 255});
+
+        for (int i = 0; i < 12; ++i) {
+            Rectangle sw = btns.swatches[static_cast<std::size_t>(i)];
+            const int cid = i + 1;
+            Color c = Renderer::palette_color(cid);
+            DrawRectangleRounded(sw, 0.45f, 8, c);
+            if (cid == app.editor_color) {
+                DrawRectangleRoundedLinesEx({sw.x - 2.0f, sw.y - 2.0f, sw.width + 4.0f, sw.height + 4.0f},
+                                            0.45f, 8, 2.6f, {245, 248, 255, 255});
+            }
+            const char* lbl = Renderer::color_symbol(cid);
+            Vector2 ts = MeasureTextEx(font, lbl, 13.0f, 0.3f);
+            DrawTextEx(font, lbl, {sw.x + (sw.width - ts.x) * 0.5f, sw.y + (sw.height - ts.y) * 0.5f},
+                       13.0f, 0.3f, {12, 16, 22, 220});
+        }
+        draw_editor_button(font, btns.add_tube, "+ Tube", {40, 52, 70, 255}, {222, 232, 244, 255});
+        draw_editor_button(font, btns.rem_tube, "- Tube", {40, 52, 70, 255}, {222, 232, 244, 255});
+        draw_editor_button(font, btns.paste_btn, "Paste", {40, 52, 70, 255}, {222, 232, 244, 255});
+        draw_editor_button(font, btns.clear_btn, "Clear", {78, 38, 44, 255}, {248, 178, 178, 255});
+        draw_editor_button(font, btns.done_btn, "Done", {28, 74, 54, 255}, {122, 232, 178, 255});
+    } else if (won && !app.pour.active) {
         Rectangle banner{static_cast<float>(play_w) * 0.5f - 170.0f,
                          static_cast<float>(height) - 86.0f,
                          340.0f,
@@ -422,6 +677,34 @@ int run_capture(const std::string& out_dir) {
     std::printf("Captured %d frames to %s\n", frame_idx, out_dir.c_str());
     return 0;
 }
+
+int run_capture_editor(const std::string& out_path) {
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(kWindowWidth, kWindowHeight, "Entropy Engine - Editor Capture");
+    Font font = load_ui_font();
+    RenderTexture2D target = LoadRenderTexture(kWindowWidth, kWindowHeight);
+
+    AppState app;
+    app.load_level(1u, 6);
+    app.edit_mode = true;
+    app.editor_color = 2;
+    app.validate_editor_board();
+
+    BeginTextureMode(target);
+    render_scene(kWindowWidth, kWindowHeight, font, app);
+    EndTextureMode();
+
+    Image img = LoadImageFromTexture(target.texture);
+    ImageFlipVertical(&img);
+    ExportImage(img, out_path.c_str());
+    UnloadImage(img);
+
+    UnloadRenderTexture(target);
+    if (font.texture.id != GetFontDefault().texture.id) UnloadFont(font);
+    CloseWindow();
+    std::printf("Captured editor screenshot to %s\n", out_path.c_str());
+    return 0;
+}
 #endif
 
 struct FrameContext {
@@ -440,6 +723,107 @@ void update_and_draw_frame(void* arg) {
 
     const Vector2 mouse = GetMousePosition();
     app.hovered_flask = Renderer::hit_test(layout, app.selected_flask, mouse.x, mouse.y);
+
+    if (IsKeyPressed(KEY_E)) {
+        app.finish_active_pour();
+        app.edit_mode = !app.edit_mode;
+        app.selected_flask = -1;
+        app.clear_plan();
+        if (app.edit_mode) {
+            app.validate_editor_board();
+        } else {
+            app.start_board = app.board;
+            app.history.clear();
+            app.redo_stack.clear();
+            app.custom_board = true;
+            app.clear_eval();
+            app.refresh_eval_baseline();
+        }
+    }
+
+    if (app.edit_mode) {
+        for (int k = 0; k < 9; ++k) {
+            if (IsKeyPressed(KEY_ONE + k)) app.editor_color = k + 1;
+        }
+        const EditorButtons btns = compute_editor_buttons(play_w, kWindowHeight);
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            bool consumed = false;
+            for (int i = 0; i < 12; ++i) {
+                if (CheckCollisionPointRec(mouse, btns.swatches[static_cast<std::size_t>(i)])) {
+                    app.editor_color = i + 1;
+                    consumed = true;
+                    break;
+                }
+            }
+            if (!consumed && CheckCollisionPointRec(mouse, btns.add_tube)) {
+                if (app.board.board.size() < 16) {
+                    app.board.board.push_back(Flask{{}, 4});
+                    app.lift_anim.assign(app.board.board.size(), 0.0f);
+                    app.validate_editor_board();
+                }
+                consumed = true;
+            } else if (!consumed && CheckCollisionPointRec(mouse, btns.rem_tube)) {
+                if (app.board.board.size() > 2) {
+                    app.board.board.pop_back();
+                    app.lift_anim.assign(app.board.board.size(), 0.0f);
+                    app.validate_editor_board();
+                }
+                consumed = true;
+            } else if (!consumed && CheckCollisionPointRec(mouse, btns.paste_btn)) {
+                const char* clip = GetClipboardText();
+                if (clip && *clip) {
+                    std::string err;
+                    if (app.load_custom_board(clip, err)) {
+                        app.validate_editor_board();
+                        app.set_toast("Loaded board from clipboard");
+                    } else {
+                        app.set_toast("Paste error: " + err);
+                    }
+                } else {
+                    app.set_toast("Clipboard is empty");
+                }
+                consumed = true;
+            } else if (!consumed && CheckCollisionPointRec(mouse, btns.clear_btn)) {
+                for (Flask& f : app.board.board) f.colors.clear();
+                app.validate_editor_board();
+                consumed = true;
+            } else if (!consumed && CheckCollisionPointRec(mouse, btns.done_btn)) {
+                app.edit_mode = false;
+                app.start_board = app.board;
+                app.history.clear();
+                app.redo_stack.clear();
+                app.custom_board = true;
+                app.clear_eval();
+                app.refresh_eval_baseline();
+                consumed = true;
+            }
+            if (!consumed) {
+                const int clicked = Renderer::hit_test(layout, -1, mouse.x, mouse.y);
+                if (clicked >= 0) {
+                    Flask& f = app.board.board[static_cast<std::size_t>(clicked)];
+                    if (static_cast<int>(f.colors.size()) < f.max_cap) {
+                        f.colors.push_back(app.editor_color);
+                        app.validate_editor_board();
+                    }
+                }
+            }
+        }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+            const int clicked = Renderer::hit_test(layout, -1, mouse.x, mouse.y);
+            if (clicked >= 0) {
+                Flask& f = app.board.board[static_cast<std::size_t>(clicked)];
+                if (!f.colors.empty()) {
+                    f.colors.pop_back();
+                    app.validate_editor_board();
+                }
+            }
+        }
+        app.update_animations(dt);
+        BeginDrawing();
+        render_scene(kWindowWidth, kWindowHeight, ctx->font, app);
+        EndDrawing();
+        return;
+    }
 
     if (IsKeyPressed(KEY_SPACE)) app.step_ai_move();
     if (IsKeyPressed(KEY_A)) {
@@ -516,6 +900,9 @@ int main(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
     if (argc >= 3 && std::string(argv[1]) == "--capture") {
         return run_capture(argv[2]);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--capture-editor") {
+        return run_capture_editor(argv[2]);
     }
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--board") {
